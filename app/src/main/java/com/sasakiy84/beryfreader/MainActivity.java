@@ -52,12 +52,9 @@ public final class MainActivity extends Activity {
     private final Map<String, TextView> shelfStatus = new HashMap<>();
     private boolean importing;
     private String importMessage = "";
-    private String lanMessage = "";
-    private int lanRequest;
-    private boolean startingLan;
-    private UploadServer uploadServer;
     private LinearLayout importNetworkControls;
     private final ReaderApp.Listener listener = this::bookChanged;
+    private final Runnable lanListener = this::refreshNetworkControls;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -107,12 +104,13 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        app.addLanListener(lanListener);
         if (tab == Tab.IMPORT && reader == null) refreshNetworkControls();
     }
 
     @Override protected void onStop() {
         if (reader != null) reader.savePosition();
-        stopLan();
+        app.removeLanListener(lanListener);
         super.onStop();
     }
 
@@ -286,17 +284,18 @@ public final class MainActivity extends Activity {
     private void refreshNetworkControls() {
         if (importNetworkControls == null || tab != Tab.IMPORT || reader != null) return;
         importNetworkControls.removeAllViews();
-        if (uploadServer == null) {
-            TextView start = button(this, startingLan ? "準備中…" : "受け付けを開始", false, this::startLan);
-            start.setEnabled(!startingLan);
+        ReaderApp.LanStatus status = app.lanStatus();
+        String url = status.url();
+        if (url == null) {
+            TextView start = button(this, status.starting() ? "準備中…" : "受け付けを開始", false, this::startLan);
+            start.setEnabled(!status.starting());
             importNetworkControls.addView(start);
-            if (!lanMessage.isEmpty()) {
+            if (!status.message().isEmpty()) {
                 gap(importNetworkControls, 8);
-                importNetworkControls.addView(text(this, lanMessage, 14, MUTED));
+                importNetworkControls.addView(text(this, status.message(), 14, MUTED));
             }
             return;
         }
-        String url = uploadServer.url();
         TextView address = text(this, url, 15, INK);
         address.setTextIsSelectable(true);
         importNetworkControls.addView(address);
@@ -308,51 +307,23 @@ public final class MainActivity extends Activity {
         }), new LinearLayout.LayoutParams(0, -2, 1));
         LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(0, -2, 1);
         end.leftMargin = dp(this, 8);
-        actions.addView(button(this, "停止", false, () -> {
-            stopLan();
-            refreshNetworkControls();
-        }), end);
+        actions.addView(button(this, "停止", false, this::stopLan), end);
         importNetworkControls.addView(actions);
     }
 
     private void startLan() {
-        if (startingLan || uploadServer != null) return;
-        startingLan = true;
-        lanMessage = "";
-        int id = ++lanRequest;
-        refreshNetworkControls();
-        app.files.execute(() -> {
-            UploadServer server = null;
-            String message = "";
-            try {
-                server = new UploadServer(app);
-            } catch (IOException error) {
-                message = error.getMessage();
-                if (message == null || !message.contains("接続してください")) message = "受け付けを開始できませんでした。";
-                Log.e("BeryfReader", "Could not start LAN import", error);
-            }
-            UploadServer result = server;
-            String failure = message;
-            runOnUiThread(() -> {
-                if (id != lanRequest || isDestroyed()) {
-                    if (result != null) result.close();
-                    return;
-                }
-                uploadServer = result;
-                startingLan = false;
-                lanMessage = failure;
-                refreshNetworkControls();
-            });
-        });
+        if (app.lanStatus().isReceiving()) return;
+        app.updateLanStatus(ReaderApp.LanStatus.STARTING);
+        try {
+            startForegroundService(new Intent(this, LanUploadService.class));
+        } catch (IllegalStateException | SecurityException error) {
+            Log.e("BeryfReader", "Could not start LAN import service", error);
+            app.updateLanStatus(ReaderApp.LanStatus.START_FAILED);
+        }
     }
 
     private void stopLan() {
-        ++lanRequest;
-        startingLan = false;
-        if (uploadServer != null) {
-            uploadServer.close();
-            uploadServer = null;
-        }
+        if (app.lanStatus().isReceiving()) startService(LanUploadService.stopIntent(this));
     }
 
     private void pickFiles() {

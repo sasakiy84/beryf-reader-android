@@ -20,11 +20,21 @@ public final class ReaderApp extends Application {
         void bookChanged(DocumentStore.Book book);
     }
 
+    record LanStatus(boolean starting, String url, String message) {
+        static final LanStatus IDLE = new LanStatus(false, null, "");
+        static final LanStatus STARTING = new LanStatus(true, null, "");
+        static final LanStatus START_FAILED = new LanStatus(false, null, "受け付けを開始できませんでした。");
+
+        boolean isReceiving() { return starting || url != null; }
+    }
+
     private final ExecutorService recognition = Executors.newSingleThreadExecutor();
     final ExecutorService files = Executors.newFixedThreadPool(2);
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Set<String> scheduled = new HashSet<>();
     private final Set<Listener> listeners = new CopyOnWriteArraySet<>();
+    private final Set<Runnable> lanListeners = new HashSet<>();
+    private LanStatus lanStatus = LanStatus.IDLE;
     DocumentStore books;
 
     @Override public void onCreate() {
@@ -49,6 +59,18 @@ public final class ReaderApp extends Application {
         main.post(() -> {
             for (Listener listener : listeners) listener.bookChanged(book);
         });
+    }
+
+    LanStatus lanStatus() { return lanStatus; }
+
+    void addLanListener(Runnable listener) { lanListeners.add(listener); }
+
+    void removeLanListener(Runnable listener) { lanListeners.remove(listener); }
+
+    void updateLanStatus(LanStatus status) {
+        if (lanStatus.equals(status)) return;
+        lanStatus = status;
+        for (Runnable listener : lanListeners) listener.run();
     }
 
     void imported(DocumentStore.Book book) {

@@ -2,7 +2,7 @@ plugins {
     id("com.android.application")
 }
 
-val releaseVersion = providers.gradleProperty("releaseVersion").orElse("0.1.3").get()
+val releaseVersion = providers.gradleProperty("releaseVersion").orElse("0.1.4").get()
 require(Regex("(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})").matches(releaseVersion)) {
     "releaseVersion must be X.Y.Z with each component between 0 and 999 and no leading zeroes."
 }
