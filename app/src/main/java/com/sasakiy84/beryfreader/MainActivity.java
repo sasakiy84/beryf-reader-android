@@ -444,9 +444,13 @@ public final class MainActivity extends Activity {
         seek.setProgress(textSize());
         seek.setContentDescription("本文の文字サイズ");
         reading.addView(seek);
+        gap(reading, 12);
+        TextView sample = text(this, "ページをめくるたび、新しい景色が広がる。", textSize(), INK);
+        reading.addView(sample);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar view, int size, boolean user) {
                 font.setText(fontLabel(size));
+                sample.setTextSize(size);
                 if (user) preferences.edit().putInt("textSize", size).apply();
             }
 

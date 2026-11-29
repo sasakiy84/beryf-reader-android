@@ -72,6 +72,10 @@ final class OcrEngine implements AutoCloseable {
         for (Detection detection : detect(page, session(DETECTOR))) {
             checkCancelled();
             Rect box = detection.box;
+            if (detection.kind.isImage()) {
+                lines.add(new OcrLine(box.left, box.top, box.right, box.bottom, "", detection.kind));
+                continue;
+            }
             Bitmap crop = Bitmap.createBitmap(page, box.left, box.top, box.width(), box.height());
             try {
                 String text = recognize(crop, detection);
@@ -103,7 +107,7 @@ final class OcrEngine implements AutoCloseable {
         float[] pixels = channels(resized, true);
         resized.recycle();
         List<Detection> candidates = new ArrayList<>();
-        List<Rect> tables = new ArrayList<>();
+        List<Rect> excluded = new ArrayList<>();
         try (OnnxTensor tensor = OnnxTensor.createTensor(environment, FloatBuffer.wrap(pixels), new long[]{1, 3, inputHeight, inputWidth});
              OnnxTensor dimensions = OnnxTensor.createTensor(environment, new long[][]{{inputHeight, inputWidth}});
              OrtSession.Result result = detector.run(Map.of(inputNames.get(0), tensor, inputNames.get(1), dimensions))) {
@@ -114,8 +118,8 @@ final class OcrEngine implements AutoCloseable {
             for (int i = 0; i < labels.length; i++) {
                 int label = (int) labels[i];
                 float confidence = scores.get(i);
-                // NDLOCR exports one-based labels. Table blocks only classify contained lines.
-                if (confidence <= 0.2f || !((label >= 2 && label <= 6) || label == 10 || label == 11 || label == 16 || label == 17)) continue;
+                // NDLOCR exports the IDs from src/config/ndl.yaml with a one-based offset.
+                if (confidence <= 0.2f || label < 2 || label > 17 || label == 14 || label == 15) continue;
                 float scale = side / (float) inputWidth;
                 Rect box = new Rect(
                         Math.max(0, (int) (boxes.get(i * 4) * scale)),
@@ -123,40 +127,43 @@ final class OcrEngine implements AutoCloseable {
                         Math.min(image.getWidth(), (int) (boxes.get(i * 4 + 2) * scale)),
                         Math.min(image.getHeight(), (int) (boxes.get(i * 4 + 3) * scale)));
                 if (box.width() < 2 || box.height() < 2) continue;
-                if (label == 16) { tables.add(box); continue; }
-                OcrLine.Kind kind = label == 10 ? OcrLine.Kind.PAGE_NUMBER : label == 11 ? OcrLine.Kind.RUBY : OcrLine.Kind.TEXT;
+                OcrLine.Kind kind = switch (label) {
+                    case 2, 5, 6 -> OcrLine.Kind.TEXT;
+                    case 3 -> OcrLine.Kind.CAPTION;
+                    case 7, 12, 13 -> OcrLine.Kind.FIGURE;
+                    case 16 -> OcrLine.Kind.TABLE_IMAGE;
+                    case 17 -> OcrLine.Kind.HEADING;
+                    default -> null;
+                };
+                if (kind == null) {
+                    excluded.add(box);
+                    continue;
+                }
+                if (kind.isImage()) excluded.add(box);
                 candidates.add(new Detection(box, confidence, counts == null ? 1 : (int) counts[i], kind));
             }
         }
-        for (int i = 0; i < candidates.size(); i++) {
-            Detection line = candidates.get(i);
-            if (line.kind != OcrLine.Kind.TEXT) continue;
-            for (Rect table : tables) {
-                Rect overlap = new Rect(line.box);
-                if (overlap.intersect(table) && overlap.width() * (float) overlap.height()
-                        >= line.box.width() * (float) line.box.height() * 0.5f) {
-                    candidates.set(i, new Detection(line.box, line.confidence, line.tier, OcrLine.Kind.TABLE));
-                    break;
-                }
-            }
-        }
+        candidates.removeIf(line -> !line.kind.isImage() && excluded.stream().anyMatch(region ->
+                overlapArea(line.box, region) >= line.box.width() * (float) line.box.height() * 0.65f));
         candidates.sort(Comparator.comparingDouble(Detection::confidence).reversed());
         List<Detection> kept = new ArrayList<>();
         for (Detection candidate : candidates) {
             boolean duplicate = false;
             for (Detection other : kept) {
                 if (candidate.kind != other.kind) continue;
-                Rect overlap = new Rect(candidate.box);
-                if (overlap.intersect(other.box)) {
-                    float area = overlap.width() * (float) overlap.height();
-                    float union = candidate.box.width() * (float) candidate.box.height()
-                            + other.box.width() * (float) other.box.height() - area;
-                    if (area / union > 0.65f) { duplicate = true; break; }
-                }
+                float area = overlapArea(candidate.box, other.box);
+                float union = candidate.box.width() * (float) candidate.box.height()
+                        + other.box.width() * (float) other.box.height() - area;
+                if (area / union > 0.65f) { duplicate = true; break; }
             }
             if (!duplicate) kept.add(candidate);
         }
         return kept;
+    }
+
+    private static float overlapArea(Rect first, Rect second) {
+        return Math.max(0, Math.min(first.right, second.right) - Math.max(first.left, second.left))
+                * (float) Math.max(0, Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top));
     }
 
     private static long[] longValues(OnnxValue value) {

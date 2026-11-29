@@ -5,8 +5,10 @@ import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextPaint;
 import android.text.style.ClickableSpan;
+import android.text.style.StyleSpan;
 import android.view.View;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -15,12 +17,18 @@ final class PdfText {
 
     static CharSequence reflow(List<PdfPages.Line> lines, Consumer<RectF> showOriginal) {
         SpannableStringBuilder text = new SpannableStringBuilder();
+        LineSpacing horizontal = spacing(lines, false);
+        LineSpacing vertical = spacing(lines, true);
         PdfPages.Line previous = null;
         for (PdfPages.Line line : lines) {
-            if (line.text().isBlank() || line.kind() == OcrLine.Kind.RUBY) continue;
-            if (previous != null) text.append(separator(previous, line));
+            if (!isReadable(line)) continue;
+            if (previous != null) text.append(separator(previous, line, line.vertical() ? vertical : horizontal));
             int start = text.length();
             text.append(line.text().strip());
+            if (line.kind() == OcrLine.Kind.HEADING) {
+                text.setSpan(new StyleSpan(android.graphics.Typeface.BOLD), start, text.length(),
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
             if (showOriginal != null) {
                 text.setSpan(new ClickableSpan() {
                     @Override public void onClick(View widget) {
@@ -37,23 +45,71 @@ final class PdfText {
         return text;
     }
 
-    private static String separator(PdfPages.Line previous, PdfPages.Line next) {
-        RectF a = previous.box();
-        RectF b = next.box();
-        if (previous.kind() != OcrLine.Kind.TEXT || next.kind() != OcrLine.Kind.TEXT
-                || previous.vertical() != next.vertical()) return "\n";
-        if (next.vertical()) {
-            float width = Math.max(a.width(), b.width());
-            if (a.left - b.right > width * 1.3f || b.right > a.right + width
-                    || Math.abs(b.top - a.top) > width * 1.9f) return "\n\n";
-        } else {
-            float height = Math.max(a.height(), b.height());
-            if (b.top - a.bottom > height * 0.85f || b.top < a.top - height * 0.4f
-                    || Math.abs(b.left - a.left) > height * 1.1f) return "\n\n";
+    static boolean isReadable(PdfPages.Line line) {
+        return !line.text().isBlank() && line.kind() != OcrLine.Kind.PAGE_NUMBER
+                && line.kind() != OcrLine.Kind.RUBY && !line.kind().isImage();
+    }
+
+    private record LineSpacing(float gap, float width) {}
+
+    private static LineSpacing spacing(List<PdfPages.Line> lines, boolean vertical) {
+        List<Float> gaps = new ArrayList<>();
+        List<Float> widths = new ArrayList<>();
+        PdfPages.Line previous = null;
+        for (PdfPages.Line line : lines) {
+            if (line.vertical() != vertical || line.kind() != OcrLine.Kind.TEXT || !isReadable(line)) {
+                previous = null;
+                continue;
+            }
+            widths.add(length(line));
+            if (previous != null) {
+                float thickness = Math.max(thickness(previous), thickness(line));
+                float gap = gap(previous, line) / thickness;
+                if (gap >= -0.25f && gap < 1.1f && Math.abs(leading(line) - leading(previous)) < thickness) {
+                    gaps.add(gap);
+                }
+            }
+            previous = line;
         }
-        int last = previous.text().stripTrailing().codePointBefore(previous.text().stripTrailing().length());
-        int first = next.text().stripLeading().codePointAt(0);
-        return japanese(last) || japanese(first) ? "" : " ";
+        gaps.sort(Float::compare);
+        widths.sort(Float::compare);
+        return new LineSpacing(gaps.isEmpty() ? 0.2f : gaps.get((gaps.size() - 1) / 2),
+                widths.size() < 3 ? 0 : widths.get(widths.size() / 2));
+    }
+
+    private static String separator(PdfPages.Line previous, PdfPages.Line next, LineSpacing spacing) {
+        if (previous.kind() != next.kind() || previous.vertical() != next.vertical()) return "\n\n";
+        if (next.kind() == OcrLine.Kind.TABLE) return "\n";
+        float thickness = Math.max(thickness(previous), thickness(next));
+        float gapRatio = gap(previous, next) / thickness;
+        float indent = leading(next) - leading(previous);
+        String preceding = previous.text().strip();
+        int last = preceding.codePointBefore(preceding.length());
+        int first = next.text().strip().codePointAt(0);
+        boolean endsSentence = "。！？.!?」』".indexOf(last) >= 0;
+        boolean shortLine = length(previous) < spacing.width * 0.79f;
+        if (gapRatio > Math.max(0.8f, spacing.gap + 0.5f) || gapRatio < -0.75f
+                || indent > thickness * 1.6f || indent < -thickness * 2.1f
+                || next.text().startsWith("　") || (endsSentence && (shortLine || indent > thickness * 0.45f))) {
+            return "\n\n";
+        }
+        return japanese(last) || japanese(first) || (last == '-' && Character.isLetter(first)) ? "" : " ";
+    }
+
+    private static float thickness(PdfPages.Line line) {
+        return Math.max(0.001f, line.vertical() ? line.box().width() : line.box().height());
+    }
+
+    private static float length(PdfPages.Line line) {
+        return line.vertical() ? line.box().height() : line.box().width();
+    }
+
+    private static float leading(PdfPages.Line line) {
+        return line.vertical() ? line.box().top : line.box().left;
+    }
+
+    private static float gap(PdfPages.Line previous, PdfPages.Line next) {
+        return next.vertical() ? previous.box().left - next.box().right : next.box().top - previous.box().bottom;
     }
 
     private static boolean japanese(int point) {

@@ -20,6 +20,7 @@ final class OriginalPageView extends View {
     private final RectF markerBounds = new RectF();
     private final ScaleGestureDetector pinch;
     private final GestureDetector pan;
+    private final String description;
     private Bitmap bitmap;
     private RectF focus;
     private float fit = 1;
@@ -28,12 +29,17 @@ final class OriginalPageView extends View {
     private float top;
 
     OriginalPageView(Context context) {
+        this(context, "PDF ページ");
+    }
+
+    OriginalPageView(Context context, String description) {
         super(context);
+        this.description = description;
         setBackgroundResource(R.color.beryf_original_backdrop);
         markerFill = context.getColor(R.color.beryf_target_fill);
         markerStroke = context.getColor(R.color.beryf_target_stroke);
         marker.setStrokeWidth(ReaderUi.dp(context, 2));
-        setContentDescription("原本のページ画像");
+        setContentDescription(description);
         pinch = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScale(ScaleGestureDetector detector) {
                 zoom(scale * detector.getScaleFactor(), detector.getFocusX(), detector.getFocusY());
@@ -74,7 +80,7 @@ final class OriginalPageView extends View {
 
     void setHighlight(RectF highlight) {
         focus = highlight == null ? null : new RectF(highlight);
-        setContentDescription(focus == null ? "原本のページ画像" : "選んだ本文の位置を示した原本画像");
+        setContentDescription(focus == null ? description : "選んだ本文の位置を示した PDF ページ");
         frame();
     }
 

@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.text.InputType;
 import android.text.SpannableStringBuilder;
@@ -18,15 +19,19 @@ import android.text.style.ClickableSpan;
 import android.text.style.URLSpan;
 import android.util.Log;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.ToggleButton;
 
+import java.io.File;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Future;
 
 final class ReadingScreen {
     private final Activity context;
@@ -37,25 +42,22 @@ final class ReadingScreen {
     private final LinearLayout root;
     private final LinearLayout body;
     private final FrameLayout content;
-    private final TextView pageButton;
-    private final TextView previous;
-    private final TextView next;
-    private TextView modeButton;
-    private TextView modeHint;
+    private TextView pageButton;
+    private TextView previous;
+    private TextView next;
+    private ToggleButton modeButton;
 
     private ScrollView pdfScroll;
-    private TextView pdfText;
+    private LinearLayout pdfPage;
+    private final List<TextBlock> pdfText = new ArrayList<>();
     private TextView pdfStatus;
-    private TextView originalFallback;
     private TextView retry;
-    private List<PdfPages.Line> lines;
-    private int pdfLoadSection = -1;
+    private File requestedIndex;
+    private Future<?> pdfLoad;
+    private boolean displayedIndex;
 
-    private LinearLayout originalPanel;
-    private TextView originalStatus;
-    private OriginalPageView originalView;
+    private PdfDrawer drawer;
     private RectF selectedBox;
-    private int originalRequest;
     private boolean originalMode;
 
     private EpubBook epubBook;
@@ -64,6 +66,9 @@ final class ReadingScreen {
     private int section;
     private int restoredOffset;
     private boolean active = true;
+
+    private record TextBlock(TextView view, List<PdfPages.Line> lines) {}
+    private record PdfBlock(List<PdfPages.Line> text, PdfPages.Line image, Bitmap preview) {}
 
     ReadingScreen(Activity context, ReaderApp app, SharedPreferences preferences, DocumentStore.Book book,
             int fontSize, Runnable goBack) {
@@ -78,42 +83,49 @@ final class ReadingScreen {
         LinearLayout header = new LinearLayout(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 8));
-        header.addView(button(context, "一覧", false, goBack));
+        header.addView(iconButton(context, R.drawable.ic_reader_back, "本棚に戻る", goBack));
         TextView title = label(context, book.title(), 17, INK);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setPadding(dp(context, 12), 0, dp(context, 8), 0);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         if (isPdf()) {
-            modeButton = button(context, "原本参照", false, this::toggleOriginalMode);
+            header.addView(iconButton(context, R.drawable.ic_reader_pages, "ページ一覧", this::pickSection));
+            modeButton = new ToggleButton(context);
+            String pdf = context.getString(R.string.pdf_mode);
+            modeButton.setTextOn(pdf);
+            modeButton.setTextOff(pdf);
+            modeButton.setText(R.string.pdf_mode);
+            modeButton.setTextSize(14);
+            modeButton.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            LinearLayout.LayoutParams toggleLayout = new LinearLayout.LayoutParams(dp(context, 54), dp(context, 48));
+            toggleLayout.setMarginStart(dp(context, 6));
+            modeButton.setLayoutParams(toggleLayout);
+            updateToggleAppearance();
+            modeButton.setOnCheckedChangeListener((button, checked) -> setOriginalMode(checked));
             header.addView(modeButton);
         }
         root.addView(header);
-        if (isPdf()) {
-            modeHint = text(context, "原本を表示する行をタップ", 13, GREEN);
-            modeHint.setPadding(dp(context, 22), 0, dp(context, 22), dp(context, 3));
-            modeHint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            modeHint.setVisibility(View.GONE);
-            root.addView(modeHint);
-        }
 
         body = column(context);
         content = new FrameLayout(context);
         body.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        LinearLayout footer = new LinearLayout(context);
-        footer.setGravity(Gravity.CENTER_VERTICAL);
-        footer.setPadding(dp(context, 12), dp(context, 6), dp(context, 12), dp(context, 8));
-        previous = button(context, "前へ", false, () -> showSection(section - 1, 0));
-        next = button(context, "次へ", false, () -> showSection(section + 1, 0));
-        pageButton = button(context, "", false, this::pickSection);
-        footer.addView(previous);
-        LinearLayout.LayoutParams pageLayout = new LinearLayout.LayoutParams(0, -2, 1);
-        pageLayout.setMargins(dp(context, 8), 0, dp(context, 8), 0);
-        footer.addView(pageButton, pageLayout);
-        footer.addView(next);
-        if (book.sections() > 1) root.addView(footer);
+        if (!isPdf() && book.sections() > 1) {
+            LinearLayout footer = new LinearLayout(context);
+            footer.setGravity(Gravity.CENTER_VERTICAL);
+            footer.setPadding(dp(context, 12), dp(context, 6), dp(context, 12), dp(context, 8));
+            previous = button(context, "前へ", false, () -> showSection(section - 1, 0));
+            next = button(context, "次へ", false, () -> showSection(section + 1, 0));
+            pageButton = button(context, "", false, this::pickSection);
+            footer.addView(previous);
+            LinearLayout.LayoutParams pageLayout = new LinearLayout.LayoutParams(0, -2, 1);
+            pageLayout.setMargins(dp(context, 8), 0, dp(context, 8), 0);
+            footer.addView(pageButton, pageLayout);
+            footer.addView(next);
+            root.addView(footer);
+        }
 
         int stored = preferences.getInt(book.id() + ".section", 0);
         int initial = Math.min(book.sections() - 1, Math.max(0, stored));
@@ -137,8 +149,12 @@ final class ReadingScreen {
     }
 
     boolean handleBack() {
+        if (drawer != null && drawer.isExpanded()) {
+            drawer.collapse();
+            return true;
+        }
         if (originalMode) {
-            toggleOriginalMode();
+            modeButton.setChecked(false);
             return true;
         }
         return false;
@@ -155,30 +171,42 @@ final class ReadingScreen {
     void dispose() {
         savePosition();
         active = false;
-        closeOriginal();
+        if (pdfLoad != null) pdfLoad.cancel(true);
+        removeDrawer();
     }
 
     private void showSection(int index, int scrollOffset) {
         if (index < 0 || index >= book.sections()) return;
+        if (index == section && (pdfScroll != null || documentScroll != null)) return;
         section = index;
         restoredOffset = Math.max(0, scrollOffset);
         preferences.edit().putInt(book.id() + ".section", section)
                 .putInt(book.id() + ".offset", restoredOffset).apply();
-        previous.setEnabled(section > 0);
-        previous.setAlpha(previous.isEnabled() ? 1f : 0.45f);
-        next.setEnabled(section + 1 < book.sections());
-        next.setAlpha(next.isEnabled() ? 1f : 0.45f);
-        pageButton.setText(context.getString(R.string.page_position, section + 1, book.sections()));
-        pageButton.setContentDescription((section + 1) + " / " + book.sections() + "。移動先を入力");
+        if (pageButton != null) {
+            previous.setEnabled(section > 0);
+            previous.setAlpha(previous.isEnabled() ? 1f : 0.45f);
+            next.setEnabled(section + 1 < book.sections());
+            next.setAlpha(next.isEnabled() ? 1f : 0.45f);
+            pageButton.setText(context.getString(R.string.page_position, section + 1, book.sections()));
+            pageButton.setContentDescription((section + 1) + " / " + book.sections() + "。移動先を入力");
+        }
 
-        closeOriginal();
+        if (pdfLoad != null) pdfLoad.cancel(true);
+        removeDrawer();
         documentScroll = null;
         content.removeAllViews();
-        if (isPdf()) buildPdf();
+        if (isPdf()) {
+            buildPdf();
+            if (originalMode) addDrawer();
+        }
         else loadDocument(index);
     }
 
     private void pickSection() {
+        if (isPdf()) {
+            PdfThumbnails.show(context, app.books.original(book), book.sections(), section, index -> showSection(index, 0));
+            return;
+        }
         EditText input = new EditText(context);
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
         input.setText(String.valueOf(section + 1));
@@ -187,7 +215,7 @@ final class ReadingScreen {
         frame.setPadding(dp(context, 24), dp(context, 6), dp(context, 24), 0);
         frame.addView(input);
         AlertDialog dialog = new AlertDialog.Builder(context)
-                .setTitle((isPdf() ? "ページ" : "章") + "に移動")
+                .setTitle("章に移動")
                 .setView(frame).setNegativeButton("キャンセル", null)
                 .setPositiveButton("移動", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -206,211 +234,231 @@ final class ReadingScreen {
     }
 
     private void buildPdf() {
-        lines = null;
-        pdfLoadSection = -1;
-        pdfScroll = new ScrollView(context);
+        requestedIndex = null;
+        displayedIndex = false;
+        pdfText.clear();
+        pdfScroll = new PageScrollView(context, direction -> showSection(section + direction, 0));
         pdfScroll.setFillViewport(true);
-        LinearLayout page = column(context);
-        page.setPadding(dp(context, 22), dp(context, 14), dp(context, 22), dp(context, 32));
-        pdfText = text(context, "", fontSize, INK);
-        pdfText.setLineSpacing(dp(context, 7), 1.12f);
-        pdfText.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_HIGH_QUALITY);
-        pdfText.setHighlightColor(context.getColor(R.color.beryf_selection));
-        page.addView(pdfText);
+        pdfPage = column(context);
+        pdfPage.setPadding(dp(context, 22), dp(context, 14), dp(context, 22), dp(context, 32));
         pdfStatus = text(context, "", 15, MUTED);
         pdfStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        page.addView(pdfStatus);
-        originalFallback = button(context, "このページの原本を開く", false, () -> {
-            if (!originalMode) toggleOriginalMode();
-            showOriginal(null);
-        });
-        LinearLayout.LayoutParams fallbackLayout = new LinearLayout.LayoutParams(-2, -2);
-        fallbackLayout.topMargin = dp(context, 12);
-        page.addView(originalFallback, fallbackLayout);
+        pdfPage.addView(pdfStatus);
         retry = button(context, "OCR を再試行", false, () -> app.index(book));
         LinearLayout.LayoutParams retryLayout = new LinearLayout.LayoutParams(-2, -2);
         retryLayout.topMargin = dp(context, 8);
-        page.addView(retry, retryLayout);
-        pdfScroll.addView(page);
+        pdfPage.addView(retry, retryLayout);
+        pdfScroll.addView(pdfPage);
         content.addView(pdfScroll, new FrameLayout.LayoutParams(-1, -1));
         checkPdfIndex();
     }
 
     private void checkPdfIndex() {
-        if (lines != null) return;
         int index = section;
-        var file = app.books.pdfIndex(book, index);
+        File latest = app.books.pdfIndex(book, index);
+        File file = latest.isFile() ? latest : app.books.previousPdfIndex(book, index);
         boolean failed = app.books.indexError(book).isFile();
-        originalFallback.setVisibility(View.VISIBLE);
-        retry.setVisibility(failed ? View.VISIBLE : View.GONE);
-        pdfStatus.setVisibility(View.VISIBLE);
+        retry.setVisibility(failed && !latest.equals(file) ? View.VISIBLE : View.GONE);
         if (!file.isFile()) {
-            int completed = app.completedPages(book);
-            pdfStatus.setText(failed ? "本文を認識できませんでした。" : "認識済み " + completed + " / " + book.sections() + " ページ");
+            pdfStatus.setText(failed ? "本文を認識できませんでした。" : "本文を認識中…");
             return;
         }
-        if (pdfLoadSection == index) return;
-        pdfLoadSection = index;
-        pdfStatus.setText("本文を読み込んでいます…");
+        if (file.equals(requestedIndex)) return;
+        requestedIndex = file;
+        if (pdfLoad != null) pdfLoad.cancel(true);
+        if (!displayedIndex) pdfStatus.setText("本文を読み込み中…");
         ScrollView current = pdfScroll;
-        app.files.execute(() -> {
-            List<PdfPages.Line> loaded;
+        pdfLoad = app.files.submit(() -> {
+            List<PdfBlock> blocks;
             try {
-                loaded = PdfPages.read(file);
-            } catch (Exception error) {
-                Log.e("BeryfReader", "Could not load the OCR index", error);
-                loaded = List.of();
+                blocks = readPdfBlocks(file, index);
+            } catch (Exception | OutOfMemoryError error) {
+                Log.e("BeryfReader", "Could not load PDF layout", error);
+                blocks = null;
             }
-            List<PdfPages.Line> result = loaded;
+            List<PdfBlock> result = blocks;
             context.runOnUiThread(() -> {
-                if (!active || section != index || current != pdfScroll) return;
-                lines = result;
-                updatePdfText();
+                if (!active || current != pdfScroll || !file.equals(requestedIndex)) {
+                    if (result != null) {
+                        for (PdfBlock block : result) {
+                            if (block.preview() != null) block.preview().recycle();
+                        }
+                    }
+                    return;
+                }
+                if (result == null) {
+                    pdfStatus.setText("本文を表示できませんでした。");
+                    pdfStatus.setVisibility(View.VISIBLE);
+                    return;
+                }
+                int previousOffset = displayedIndex ? current.getScrollY() : restoredOffset;
+                showPdfBlocks(result);
+                displayedIndex = true;
+                restoredOffset = previousOffset;
                 restoreScroll(current);
             });
         });
     }
 
-    private void updatePdfText() {
-        if (lines == null) return;
-        if (originalMode) {
-            pdfText.setTextIsSelectable(false);
-            pdfText.setMovementMethod(LinkMovementMethod.getInstance());
-        } else {
-            pdfText.setMovementMethod(null);
-            pdfText.setTextIsSelectable(true);
+    private List<PdfBlock> readPdfBlocks(File file, int index) throws Exception {
+        List<PdfPages.Line> lines = PdfPages.read(file);
+        if (lines.stream().noneMatch(line -> line.kind().isImage())) {
+            return lines.stream().anyMatch(PdfText::isReadable) ? List.of(new PdfBlock(lines, null, null)) : List.of();
         }
-        CharSequence reflowed = PdfText.reflow(lines, originalMode ? this::showOriginal : null);
-        pdfText.setText(reflowed);
-        boolean empty = reflowed.length() == 0;
-        pdfStatus.setText("認識できる本文がありません。");
-        pdfStatus.setVisibility(empty ? View.VISIBLE : View.GONE);
-        originalFallback.setVisibility(empty ? View.VISIBLE : View.GONE);
-        retry.setVisibility(View.GONE);
+
+        List<PdfBlock> blocks = new ArrayList<>();
+        List<PdfPages.Line> paragraphLines = new ArrayList<>();
+        try (var renderer = PdfPages.open(app.books.original(book))) {
+            for (PdfPages.Line line : lines) {
+                if (Thread.currentThread().isInterrupted()) break;
+                if (PdfText.isReadable(line)) paragraphLines.add(line);
+                if (!line.kind().isImage()) continue;
+                if (!paragraphLines.isEmpty()) {
+                    blocks.add(new PdfBlock(paragraphLines, null, null));
+                    paragraphLines = new ArrayList<>();
+                }
+                try {
+                    Bitmap bitmap = PdfPages.renderRegion(renderer, index, line.box(), 720);
+                    blocks.add(new PdfBlock(null, line, bitmap));
+                } catch (RuntimeException | OutOfMemoryError error) {
+                    Log.w("BeryfReader", "Could not display inline PDF image", error);
+                }
+            }
+        }
+        if (!paragraphLines.isEmpty()) blocks.add(new PdfBlock(paragraphLines, null, null));
+        return blocks;
     }
 
-    private void toggleOriginalMode() {
-        originalMode = !originalMode;
-        modeButton.setText(originalMode ? "通常モード" : "原本参照");
-        modeButton.setContentDescription(originalMode ? "通常モードに戻る" : "原本参照モードに切り替える");
-        if (!originalMode) closeOriginal();
-        modeHint.setVisibility(originalMode ? View.VISIBLE : View.GONE);
+    private void showPdfBlocks(List<PdfBlock> blocks) {
+        var retryLayout = retry.getLayoutParams();
+        pdfPage.removeAllViews();
+        pdfText.clear();
+        for (PdfBlock block : blocks) {
+            if (block.preview() == null) {
+                TextView text = text(context, "", fontSize, INK);
+                text.setLineSpacing(dp(context, 7), 1.12f);
+                text.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_HIGH_QUALITY);
+                text.setHighlightColor(context.getColor(R.color.beryf_selection));
+                pdfText.add(new TextBlock(text, block.text()));
+                pdfPage.addView(text);
+            } else {
+                addPdfImage(block);
+            }
+        }
+        updatePdfText();
+        pdfStatus.setText("認識できる本文がありません。");
+        pdfStatus.setVisibility(blocks.isEmpty() ? View.VISIBLE : View.GONE);
+        pdfPage.addView(pdfStatus);
+        pdfPage.addView(retry, retryLayout);
+    }
+
+    private void addPdfImage(PdfBlock block) {
+        int index = section;
+        String description = block.image().kind() == OcrLine.Kind.TABLE_IMAGE ? "表" : "図版";
+        ImageView image = new ImageView(context);
+        image.setAdjustViewBounds(true);
+        image.setMaxHeight(dp(context, 440));
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setImageBitmap(block.preview());
+        image.setContentDescription(description + "を拡大");
+        image.setFocusable(true);
+        image.setOnClickListener(view -> showImage(index, block.image().box(), description));
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
+        layout.topMargin = dp(context, 16);
+        layout.bottomMargin = dp(context, 16);
+        pdfPage.addView(image, layout);
+    }
+
+    private void showImage(int index, RectF area, String description) {
+        OriginalPageView image = new OriginalPageView(context, description);
+        AlertDialog dialog = new AlertDialog.Builder(context).setView(image).create();
+        dialog.show();
+        dialog.getWindow().setLayout(-1, Math.round(root.getHeight() * 0.84f));
+        Future<?> load = app.files.submit(() -> {
+            Bitmap result = renderPdf(index, area, 2400);
+            context.runOnUiThread(() -> {
+                if (!dialog.isShowing()) {
+                    if (result != null) result.recycle();
+                } else if (result != null) {
+                    image.setPage(result, null);
+                } else {
+                    dialog.dismiss();
+                    android.widget.Toast.makeText(context, "画像を表示できませんでした。", android.widget.Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
+        dialog.setOnDismissListener(ignored -> {
+            load.cancel(true);
+            image.setPage(null, null);
+        });
+    }
+
+    private void updatePdfText() {
+        for (TextBlock block : pdfText) {
+            TextView view = block.view();
+            if (originalMode) {
+                view.setTextIsSelectable(false);
+                view.setMovementMethod(LinkMovementMethod.getInstance());
+            } else {
+                view.setMovementMethod(null);
+                view.setTextIsSelectable(true);
+            }
+            view.setText(PdfText.reflow(block.lines(), originalMode ? this::showOriginal : null));
+        }
+    }
+
+    private void setOriginalMode(boolean enabled) {
+        originalMode = enabled;
+        updateToggleAppearance();
+        if (originalMode) addDrawer();
+        else removeDrawer();
         updatePdfText();
     }
 
+    private void updateToggleAppearance() {
+        modeButton.setTextColor(context.getColor(originalMode ? R.color.beryf_cream : GREEN));
+        clickable(modeButton, originalMode ? GREEN : LIGHT_GREEN, 0, 12);
+    }
+
+    private void addDrawer() {
+        drawer = new PdfDrawer(context, this::loadOriginal);
+        body.addView(drawer);
+    }
+
     private void showOriginal(RectF box) {
+        if (drawer == null) return;
         selectedBox = box;
-        if (originalPanel != null) {
-            if (originalView.hasPage()) originalView.setHighlight(box);
-            return;
-        }
-        modeHint.setVisibility(View.GONE);
-        originalPanel = column(context);
-        originalPanel.setBackgroundResource(CARD);
-        LinearLayout header = new LinearLayout(context);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(context, 12), 0, dp(context, 12), 0);
-        TextView handle = label(context, "原本  •  " + (section + 1) + " ページ", 14, INK);
-        handle.setContentDescription("原本。上下にドラッグして高さを調整");
-        handle.setGravity(Gravity.CENTER_VERTICAL);
-        handle.setMinHeight(dp(context, 48));
-        header.addView(handle, new LinearLayout.LayoutParams(0, -2, 1));
-        installPanelDrag(handle);
-        header.addView(button(context, "閉じる", false, this::closeOriginal));
-        originalPanel.addView(header);
+        drawer.setHighlight(box);
+        drawer.expand();
+    }
 
-        FrameLayout frame = new FrameLayout(context);
-        originalView = new OriginalPageView(context);
-        frame.addView(originalView, new FrameLayout.LayoutParams(-1, -1));
-        originalStatus = text(context, "原本を開いています…", 15, MUTED);
-        originalStatus.setGravity(Gravity.CENTER);
-        frame.addView(originalStatus, new FrameLayout.LayoutParams(-1, -1));
-        originalPanel.addView(frame, new LinearLayout.LayoutParams(-1, 0, 1));
-        int initialHeight = Math.min(maxPanelHeight(), Math.max(dp(context, 144), Math.round(body.getHeight() * 0.47f)));
-        body.addView(originalPanel, new LinearLayout.LayoutParams(-1, initialHeight));
-
-        int id = ++originalRequest;
+    private void loadOriginal() {
+        PdfDrawer current = drawer;
         int index = section;
         app.files.execute(() -> {
-            Bitmap image = null;
-            try {
-                image = PdfPages.render(app.books.original(book), index, 2600);
-            } catch (Exception | OutOfMemoryError error) {
-                Log.e("BeryfReader", "Could not display PDF original", error);
-            }
-            Bitmap result = image;
+            Bitmap result = renderPdf(index, null, 2600);
             context.runOnUiThread(() -> {
-                if (!active || id != originalRequest || originalPanel == null) {
-                    if (result != null) result.recycle();
-                    return;
-                }
-                if (result == null) {
-                    originalStatus.setText("原本の画像を表示できませんでした。");
-                    return;
-                }
-                originalStatus.setVisibility(View.GONE);
-                originalView.setPage(result, selectedBox);
+                if (active && current == drawer) current.setPage(result, selectedBox);
+                else if (result != null) result.recycle();
             });
         });
     }
 
-    private void installPanelDrag(TextView handle) {
-        handle.setFocusable(true);
-        handle.setOnClickListener(view -> {
-            if (originalPanel != null) resizePanel(originalPanel.getHeight() < maxPanelHeight() - dp(context, 24)
-                    ? maxPanelHeight() : Math.min(maxPanelHeight(), Math.round(body.getHeight() * 0.47f)));
-        });
-        handle.setOnTouchListener(new View.OnTouchListener() {
-            private float startY;
-            private int height;
-            private boolean dragged;
-
-            @Override public boolean onTouch(View view, MotionEvent event) {
-                if (originalPanel == null) return false;
-                switch (event.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN -> {
-                        startY = event.getRawY();
-                        height = originalPanel.getHeight();
-                        dragged = false;
-                    }
-                    case MotionEvent.ACTION_MOVE -> {
-                        int delta = Math.round(startY - event.getRawY());
-                        if (Math.abs(delta) > dp(context, 6)) dragged = true;
-                        if (dragged) resizePanel(height + delta);
-                    }
-                    case MotionEvent.ACTION_UP -> {
-                        if (!dragged) view.performClick();
-                        else if (originalPanel.getLayoutParams().height <= dp(context, 100)) closeOriginal();
-                    }
-                    case MotionEvent.ACTION_CANCEL -> resizePanel(height);
-                    default -> {}
-                }
-                return true;
-            }
-        });
+    private Bitmap renderPdf(int index, RectF region, int size) {
+        try (var renderer = PdfPages.open(app.books.original(book))) {
+            return PdfPages.renderRegion(renderer, index, region, size);
+        } catch (Exception | OutOfMemoryError error) {
+            Log.e("BeryfReader", "Could not display PDF image", error);
+            return null;
+        }
     }
 
-    private void resizePanel(int height) {
-        if (originalPanel == null) return;
-        android.view.ViewGroup.LayoutParams layout = originalPanel.getLayoutParams();
-        layout.height = Math.min(maxPanelHeight(), Math.max(dp(context, 48), height));
-        originalPanel.setLayoutParams(layout);
-    }
-
-    private int maxPanelHeight() {
-        return Math.max(dp(context, 48), Math.round(body.getHeight() * 0.78f));
-    }
-
-    private void closeOriginal() {
-        originalRequest++;
-        if (originalPanel == null) return;
-        originalView.setPage(null, null);
-        body.removeView(originalPanel);
-        originalPanel = null;
-        originalView = null;
-        originalStatus = null;
+    private void removeDrawer() {
+        if (drawer == null) return;
+        drawer.dispose();
+        body.removeView(drawer);
+        drawer = null;
         selectedBox = null;
-        modeHint.setVisibility(originalMode ? View.VISIBLE : View.GONE);
     }
 
     private void loadDocument(int index) {
@@ -455,7 +503,7 @@ final class ReadingScreen {
             }, start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         content.removeAllViews();
-        documentScroll = new ScrollView(context);
+        documentScroll = new PageScrollView(context, direction -> showSection(section + direction, 0));
         TextView page = text(context, formatted.length() == 0 ? "本文がありません。" : formatted, fontSize, INK);
         page.setLineSpacing(dp(context, 6), 1.1f);
         page.setTextIsSelectable(true);

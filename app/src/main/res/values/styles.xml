@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Beryf Reader</string>
+    <string name="pdf_mode" translatable="false">PDF</string>
     <string name="page_position">%1$d / %2$d</string>
     <style name="Theme.Beryf" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>

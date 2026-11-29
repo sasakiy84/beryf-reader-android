@@ -48,14 +48,24 @@ final class PdfPages {
     }
 
     static Bitmap render(PdfRenderer renderer, int index, int longEdge) {
+        return renderRegion(renderer, index, null, longEdge);
+    }
+
+    static Bitmap renderRegion(PdfRenderer renderer, int index, RectF region, int longEdge) {
         try (PdfRenderer.Page page = renderer.openPage(index)) {
-            float scale = (float) longEdge / Math.max(page.getWidth(), page.getHeight());
-            int width = Math.max(1, Math.round(page.getWidth() * scale));
-            int height = Math.max(1, Math.round(page.getHeight() * scale));
+            RectF area = new RectF(0, 0, page.getWidth(), page.getHeight());
+            if (region != null && !area.intersect(region.left * page.getWidth(), region.top * page.getHeight(),
+                    region.right * page.getWidth(), region.bottom * page.getHeight())) {
+                throw new IllegalArgumentException("PDF region is outside the page");
+            }
+            float scale = longEdge / Math.max(area.width(), area.height());
+            int width = Math.max(1, Math.round(area.width() * scale));
+            int height = Math.max(1, Math.round(area.height() * scale));
             Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
             image.eraseColor(Color.WHITE);
             Matrix transform = new Matrix();
-            transform.setScale(scale, scale);
+            transform.setTranslate(-area.left, -area.top);
+            transform.postScale(scale, scale);
             try {
                 page.render(image, null, transform, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
                 return image;

@@ -90,11 +90,15 @@ final class DocumentStore {
     }
 
     File pdfIndex(Book book, int section) {
+        return new File(new File(root, book.id()), "pdf-layout-2-" + section + ".json");
+    }
+
+    File previousPdfIndex(Book book, int section) {
         return new File(new File(root, book.id()), "pdf-" + section + ".json");
     }
 
     File indexError(Book book) {
-        return new File(new File(root, book.id()), "pdf-error");
+        return new File(new File(root, book.id()), "pdf-layout-2-error");
     }
 
     Book add(String filename, InputStream input) throws IOException {

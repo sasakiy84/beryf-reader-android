@@ -7,6 +7,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -76,6 +77,16 @@ final class ReaderUi {
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
         return column;
+    }
+
+    static ImageButton iconButton(Context context, int icon, String description, Runnable action) {
+        ImageButton button = new ImageButton(context);
+        button.setImageResource(icon);
+        button.setContentDescription(description);
+        button.setLayoutParams(new LinearLayout.LayoutParams(dp(context, 48), dp(context, 48)));
+        clickable(button, LIGHT_GREEN, 0, 12);
+        button.setOnClickListener(view -> action.run());
+        return button;
     }
 
     static void gap(LinearLayout column, int height) {
