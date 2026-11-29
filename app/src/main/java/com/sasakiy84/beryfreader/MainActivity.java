@@ -60,6 +60,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         app = (ReaderApp) getApplication();
+        app.scheduleExistingDocuments();
         preferences = getSharedPreferences("reader", MODE_PRIVATE);
         windowContent = new FrameLayout(this);
         windowContent.setBackgroundResource(PAPER);

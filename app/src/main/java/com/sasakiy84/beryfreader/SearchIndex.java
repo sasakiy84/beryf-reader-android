@@ -5,6 +5,7 @@ import android.content.Context;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 
+import java.io.File;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -18,8 +19,14 @@ final class SearchIndex extends SQLiteOpenHelper {
     private static final int MAX_QUERY_GRAMS = 48;
 
     record Section(String bookId, int number) {}
+    record IndexedSection(String revision, boolean candidate) {}
+    private final File databaseFile;
 
-    SearchIndex(Context context) { super(context, "document-search.db", null, 1); }
+    SearchIndex(Context context) {
+        super(context, "document-search.db", null, 1);
+        databaseFile = context.getDatabasePath("document-search.db");
+        setWriteAheadLoggingEnabled(true);
+    }
 
     @Override public void onCreate(SQLiteDatabase database) {
         database.execSQL("""
@@ -88,7 +95,8 @@ final class SearchIndex extends SQLiteOpenHelper {
         database.delete("search_sections", "book_id = ? AND section = ?", args);
     }
 
-    Set<Section> candidates(List<String> terms, String scopedBook) {
+    Map<Section, IndexedSection> snapshot(List<String> terms, String scopedBook) {
+        if (!databaseFile.isFile()) return Map.of();
         Set<String> grams = new LinkedHashSet<>();
         for (String term : terms) {
             if (grams.size() >= MAX_QUERY_GRAMS) break;
@@ -104,16 +112,20 @@ final class SearchIndex extends SQLiteOpenHelper {
         }
         String match = String.join(" ", grams);
         String sql = """
-                SELECT book_id, section FROM search_sections
-                WHERE (scan_only = 1 OR id IN (SELECT docid FROM search_grams WHERE tokens MATCH ?))
+                SELECT book_id, section, revision,
+                       (scan_only = 1 OR id IN (SELECT docid FROM search_grams WHERE tokens MATCH ?))
+                FROM search_sections
                 """;
-        if (scopedBook != null) sql += " AND book_id = ?";
+        if (scopedBook != null) sql += " WHERE book_id = ?";
         String[] args = scopedBook == null ? new String[]{match} : new String[]{match, scopedBook};
-        Set<Section> candidates = new HashSet<>();
+        Map<Section, IndexedSection> sections = new HashMap<>();
         try (var rows = getReadableDatabase().rawQuery(sql, args)) {
-            while (rows.moveToNext()) candidates.add(new Section(rows.getString(0), rows.getInt(1)));
+            while (rows.moveToNext()) {
+                sections.put(new Section(rows.getString(0), rows.getInt(1)),
+                        new IndexedSection(rows.getString(2), rows.getInt(3) != 0));
+            }
         }
-        return candidates;
+        return sections;
     }
 
     private static String sectionGrams(List<String> parts) {

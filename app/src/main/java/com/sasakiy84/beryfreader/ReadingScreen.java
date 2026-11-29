@@ -352,7 +352,7 @@ final class ReadingScreen {
         pdfStatus = text(context, "", 15, MUTED);
         pdfStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         pdfPage.addView(pdfStatus);
-        retry = button(context, "OCR を再試行", false, () -> app.index(book));
+        retry = button(context, "OCR を再試行", false, () -> app.retryOcr(book));
         LinearLayout.LayoutParams retryLayout = new LinearLayout.LayoutParams(-2, -2);
         retryLayout.topMargin = dp(context, 8);
         pdfPage.addView(retry, retryLayout);

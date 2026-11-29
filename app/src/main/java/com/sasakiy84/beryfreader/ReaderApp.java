@@ -11,9 +11,11 @@ import java.io.File;
 import java.io.IOException;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class ReaderApp extends Application {
     interface Listener {
@@ -28,26 +30,24 @@ public final class ReaderApp extends Application {
         boolean isReceiving() { return starting || url != null; }
     }
 
-    private final ExecutorService recognition = Executors.newSingleThreadExecutor();
+    final ExecutorService ocrJobs = Executors.newSingleThreadExecutor();
+    final ExecutorService indexJobs = Executors.newSingleThreadExecutor();
     final ExecutorService files = Executors.newFixedThreadPool(2);
     final ExecutorService searches = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Set<String> scheduled = new HashSet<>();
+    private final AtomicBoolean existingScheduled = new AtomicBoolean();
     private final Set<Listener> listeners = new CopyOnWriteArraySet<>();
     private final Set<Runnable> lanListeners = new HashSet<>();
     private LanStatus lanStatus = LanStatus.IDLE;
     DocumentStore books;
     SearchIndex searchIndex;
+    SearchIndexer searchIndexer;
 
     @Override public void onCreate() {
         super.onCreate();
         books = new DocumentStore(this);
         searchIndex = new SearchIndex(this);
-        files.execute(() -> {
-            for (DocumentStore.Book book : books.list()) {
-                if (!books.indexError(book).exists()) index(book);
-            }
-        });
+        searchIndexer = new SearchIndexer(books, searchIndex);
     }
 
     void addListener(Listener listener) {
@@ -77,8 +77,22 @@ public final class ReaderApp extends Application {
     }
 
     void imported(DocumentStore.Book book) {
+        queueSearchIndex(book);
+        if (book.format() == DocumentStore.Format.PDF) {
+            DocumentJobService.enqueue(this, DocumentJobService.OCR, book.id(), false);
+        }
         notifyBook(book);
-        index(book);
+    }
+
+    void scheduleExistingDocuments() {
+        if (!existingScheduled.compareAndSet(false, true)) return;
+        boolean searchScheduled = DocumentJobService.enqueue(this, DocumentJobService.SEARCH, null, false);
+        boolean ocrScheduled = DocumentJobService.enqueue(this, DocumentJobService.OCR, null, false);
+        if (!searchScheduled || !ocrScheduled) existingScheduled.set(false);
+    }
+
+    private void queueSearchIndex(DocumentStore.Book book) {
+        DocumentJobService.enqueue(this, DocumentJobService.SEARCH, book.id(), false);
     }
 
     int completedPages(DocumentStore.Book book) {
@@ -92,44 +106,64 @@ public final class ReaderApp extends Application {
         return lower;
     }
 
-    void index(DocumentStore.Book book) {
-        if (book.format() != DocumentStore.Format.PDF || completedPages(book) == book.sections()) return;
-        synchronized (scheduled) {
-            if (!scheduled.add(book.id())) return;
-        }
-        recognition.execute(() -> {
-            try {
-                File error = books.indexError(book);
-                if (error.exists() && !error.delete()) throw new IOException("Cannot clear OCR error");
-                notifyBook(book);
-                indexRemainingPages(book);
-            } catch (Exception | OutOfMemoryError error) {
-                Log.e("BeryfReader", "Could not index PDF pages", error);
-                try {
-                    DocumentStore.writeAtomic(books.indexError(book), "failed");
-                } catch (IOException writeError) {
-                    Log.e("BeryfReader", "Could not persist OCR status", writeError);
-                }
-            } finally {
-                synchronized (scheduled) {
-                    scheduled.remove(book.id());
-                }
-                notifyBook(book);
-            }
-        });
+    void retryOcr(DocumentStore.Book book) {
+        DocumentJobService.enqueue(this, DocumentJobService.OCR, book.id(), true);
     }
 
-    private void indexRemainingPages(DocumentStore.Book book) throws Exception {
-        try (OcrEngine engine = new OcrEngine(this); PdfRenderer renderer = PdfPages.open(books.original(book))) {
-            for (int index = completedPages(book); index < book.sections(); index++) {
-                Bitmap image = PdfPages.render(renderer, index, 2200);
-                try {
-                    PdfPages.save(books.pdfIndex(book, index), image, engine.read(image));
-                } finally {
-                    image.recycle();
+    void recognizeBook(DocumentStore.Book book, boolean retry) {
+        if (book.format() != DocumentStore.Format.PDF) return;
+        File marker = books.indexError(book);
+        if (marker.exists() && !retry) return;
+        boolean indexAvailable = refreshRecognizedText(book, -1);
+        try {
+            if (completedPages(book) == book.sections()) return;
+            if (marker.exists() && !marker.delete()) throw new IOException("Cannot clear OCR error");
+            notifyBook(book);
+            try (OcrEngine engine = new OcrEngine(this); PdfRenderer renderer = PdfPages.open(books.original(book))) {
+                for (int page = completedPages(book); page < book.sections(); page++) {
+                    checkCancelled();
+                    Bitmap image = PdfPages.render(renderer, page, 2200);
+                    try {
+                        var lines = engine.read(image);
+                        checkCancelled();
+                        PdfPages.save(books.pdfIndex(book, page), image, lines);
+                    } finally {
+                        image.recycle();
+                    }
+                    notifyBook(book);
+                    if (indexAvailable) indexAvailable = refreshRecognizedText(book, page);
                 }
-                notifyBook(book);
             }
+        } catch (CancellationException cancelled) {
+            throw cancelled;
+        } catch (Exception | OutOfMemoryError error) {
+            checkCancelled();
+            Log.e("BeryfReader", "Could not index PDF pages", error);
+            try {
+                DocumentStore.writeAtomic(marker, "failed");
+            } catch (IOException writeError) {
+                Log.e("BeryfReader", "Could not persist OCR status", writeError);
+            }
+        } finally {
+            if (!indexAvailable && !Thread.currentThread().isInterrupted()) queueSearchIndex(book);
+            notifyBook(book);
         }
+    }
+
+    private boolean refreshRecognizedText(DocumentStore.Book book, int page) {
+        try {
+            if (page < 0) searchIndexer.refreshBook(book);
+            else searchIndexer.refreshPage(book, page);
+            return true;
+        } catch (CancellationException cancelled) {
+            throw cancelled;
+        } catch (RuntimeException | OutOfMemoryError error) {
+            Log.w("BeryfReader", "Could not update searchable OCR text", error);
+            return false;
+        }
+    }
+
+    private static void checkCancelled() {
+        if (Thread.currentThread().isInterrupted()) throw new CancellationException();
     }
 }
