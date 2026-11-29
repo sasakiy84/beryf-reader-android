@@ -1,5 +1,7 @@
 # Beryf Reader
 
+<img src="app/src/main/assets/branding/beryf.svg" width="96" alt="Beryf Reader のアイコン" />
+
 PDF・EPUB・Markdown を Android で読めるアプリです。PDF はスマホの画面幅に合わせて本文を表示し、気になる箇所を元のページ画像で確認できます。
 
 [最新版の APK をダウンロード](https://github.com/sasakiy84/beryf-reader-android/releases/latest)。Android 16 以降の arm64 端末に対応します。

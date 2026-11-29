@@ -11,13 +11,13 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 final class ReaderUi {
-    static final int PAPER = 0xfffbf8f0;
-    static final int CARD = 0xfff4f1e7;
-    static final int INK = 0xff232b25;
-    static final int MUTED = 0xff4c5a50;
-    static final int GREEN = 0xff21594f;
-    static final int LIGHT_GREEN = 0xffdce9df;
-    static final int STROKE = 0xffc0c9bc;
+    static final int PAPER = R.color.beryf_paper;
+    static final int CARD = R.color.beryf_surface;
+    static final int INK = R.color.beryf_ink;
+    static final int MUTED = R.color.beryf_muted;
+    static final int GREEN = R.color.beryf_green;
+    static final int LIGHT_GREEN = R.color.beryf_tint;
+    static final int STROKE = R.color.beryf_outline;
 
     private ReaderUi() {}
 
@@ -29,7 +29,7 @@ final class ReaderUi {
         TextView text = new TextView(context);
         text.setText(value);
         text.setTextSize(size);
-        text.setTextColor(color);
+        text.setTextColor(context.getColor(color));
         return text;
     }
 
@@ -41,20 +41,21 @@ final class ReaderUi {
 
     static GradientDrawable surface(Context context, int fill, int stroke, int radius) {
         GradientDrawable result = new GradientDrawable();
-        result.setColor(fill);
+        result.setColor(context.getColor(fill));
         result.setCornerRadius(dp(context, radius));
-        if (stroke != 0) result.setStroke(dp(context, 1), stroke);
+        if (stroke != 0) result.setStroke(dp(context, 1), context.getColor(stroke));
         return result;
     }
 
     static void clickable(View view, int fill, int stroke, int radius) {
         Context context = view.getContext();
-        view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x330d6254),
-                surface(context, fill, stroke, radius), surface(context, -1, 0, radius)));
+        int ripple = fill == GREEN ? R.color.beryf_ripple_on_green : R.color.beryf_ripple;
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(context.getColor(ripple)),
+                surface(context, fill, stroke, radius), surface(context, android.R.color.white, 0, radius)));
     }
 
     static TextView button(Context context, String value, boolean primary, Runnable action) {
-        TextView button = label(context, value, 14, primary ? 0xffffffff : GREEN);
+        TextView button = label(context, value, 14, primary ? R.color.beryf_cream : GREEN);
         button.setGravity(Gravity.CENTER);
         button.setMinHeight(dp(context, 48));
         button.setPadding(dp(context, 12), dp(context, 6), dp(context, 12), dp(context, 6));

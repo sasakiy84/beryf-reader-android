@@ -74,7 +74,7 @@ final class ReadingScreen {
         this.fontSize = fontSize;
 
         root = column(context);
-        root.setBackgroundColor(PAPER);
+        root.setBackgroundResource(PAPER);
         LinearLayout header = new LinearLayout(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 8));
@@ -215,7 +215,7 @@ final class ReadingScreen {
         pdfText = text(context, "", fontSize, INK);
         pdfText.setLineSpacing(dp(context, 7), 1.12f);
         pdfText.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_HIGH_QUALITY);
-        pdfText.setHighlightColor(0xffc9e1d1);
+        pdfText.setHighlightColor(context.getColor(R.color.beryf_selection));
         page.addView(pdfText);
         pdfStatus = text(context, "", 15, MUTED);
         pdfStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -306,7 +306,7 @@ final class ReadingScreen {
         }
         modeHint.setVisibility(View.GONE);
         originalPanel = column(context);
-        originalPanel.setBackgroundColor(CARD);
+        originalPanel.setBackgroundResource(CARD);
         LinearLayout header = new LinearLayout(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(context, 12), 0, dp(context, 12), 0);
@@ -459,7 +459,8 @@ final class ReadingScreen {
         TextView page = text(context, formatted.length() == 0 ? "本文がありません。" : formatted, fontSize, INK);
         page.setLineSpacing(dp(context, 6), 1.1f);
         page.setTextIsSelectable(true);
-        page.setLinkTextColor(GREEN);
+        page.setHighlightColor(context.getColor(R.color.beryf_selection));
+        page.setLinkTextColor(context.getColor(GREEN));
         if (formatted.getSpans(0, formatted.length(), ClickableSpan.class).length > 0) {
             page.setMovementMethod(LinkMovementMethod.getInstance());
         }

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="beryf_green">#20463D</color>
+    <color name="beryf_cream">#EFF1DB</color>
+    <color name="beryf_gold">#C9AF60</color>
+    <color name="beryf_paper">#F8F8EF</color>
+    <color name="beryf_surface">#F0F2E6</color>
+    <color name="beryf_ink">#1C322B</color>
+    <color name="beryf_muted">#4D6158</color>
+    <color name="beryf_tint">#DCE7D9</color>
+    <color name="beryf_outline">#ABBCAF</color>
+    <color name="beryf_selection">#C9DDCD</color>
+    <color name="beryf_original_backdrop">#E2E7D9</color>
+    <color name="beryf_target_fill">#33C9AF60</color>
+    <color name="beryf_target_stroke">#765B25</color>
+    <color name="beryf_ripple">#3320463D</color>
+    <color name="beryf_ripple_on_green">#33EFF1DB</color>
+</resources>

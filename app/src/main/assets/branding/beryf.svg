@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 100 100">
+  <title>Beryf Reader</title>
+  <rect width="100" height="100" rx="22" fill="#20463D" />
+  <path d="M17 71Q33 79 51 62Q67 46 72 17L83 29Q78 55 59 71Q38 86 19 81Z" fill="#EFF1DB" />
+  <path d="M52 38L63 24L71 25L65 39L59 48Z" fill="#C9AF60" />
+</svg>

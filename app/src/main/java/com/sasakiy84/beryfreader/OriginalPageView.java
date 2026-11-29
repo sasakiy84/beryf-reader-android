@@ -14,6 +14,8 @@ import android.view.View;
 final class OriginalPageView extends View {
     private final Paint imagePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint marker = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final int markerFill;
+    private final int markerStroke;
     private final RectF imageBounds = new RectF();
     private final RectF markerBounds = new RectF();
     private final ScaleGestureDetector pinch;
@@ -27,7 +29,10 @@ final class OriginalPageView extends View {
 
     OriginalPageView(Context context) {
         super(context);
-        setBackgroundColor(0xffe7e4d9);
+        setBackgroundResource(R.color.beryf_original_backdrop);
+        markerFill = context.getColor(R.color.beryf_target_fill);
+        markerStroke = context.getColor(R.color.beryf_target_stroke);
+        marker.setStrokeWidth(ReaderUi.dp(context, 2));
         setContentDescription("原本のページ画像");
         pinch = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScale(ScaleGestureDetector detector) {
@@ -134,12 +139,11 @@ final class OriginalPageView extends View {
         if (focus == null) return;
         markerBounds.set(left + focus.left * width, top + focus.top * height,
                 left + focus.right * width, top + focus.bottom * height);
-        marker.setColor(0x45ffc157);
+        marker.setColor(markerFill);
         marker.setStyle(Paint.Style.FILL);
         canvas.drawRect(markerBounds, marker);
         marker.setStyle(Paint.Style.STROKE);
-        marker.setStrokeWidth(ReaderUi.dp(getContext(), 2));
-        marker.setColor(0xffad6121);
+        marker.setColor(markerStroke);
         canvas.drawRect(markerBounds, marker);
     }
 

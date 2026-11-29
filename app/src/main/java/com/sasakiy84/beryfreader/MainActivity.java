@@ -9,6 +9,10 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
@@ -19,6 +23,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -59,19 +64,32 @@ public final class MainActivity extends Activity {
         app = (ReaderApp) getApplication();
         preferences = getSharedPreferences("reader", MODE_PRIVATE);
         windowContent = new FrameLayout(this);
-        windowContent.setBackgroundColor(PAPER);
+        windowContent.setBackgroundResource(PAPER);
+        getWindow().setNavigationBarContrastEnforced(false);
         windowContent.setOnApplyWindowInsetsListener((view, insets) -> {
             var edges = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            var navigation = insets.getInsets(WindowInsets.Type.tappableElement());
+            boolean hasNavigationButtons = navigation.left > 0 || navigation.right > 0 || navigation.bottom > 0;
+            if (hasNavigationButtons) {
+                view.setBackground(new LayerDrawable(new Drawable[] {
+                        new ColorDrawable(getColor(GREEN)),
+                        new InsetDrawable(new ColorDrawable(getColor(PAPER)),
+                                navigation.left, 0, navigation.right, navigation.bottom)
+                }));
+            } else {
+                view.setBackgroundResource(PAPER);
+            }
             view.setPadding(edges.left, edges.top, edges.right, edges.bottom);
+            var controller = view.getWindowInsetsController();
+            if (controller != null) {
+                int lightStatus = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+                int lightNavigation = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(hasNavigationButtons ? lightStatus : lightStatus | lightNavigation,
+                        lightStatus | lightNavigation);
+            }
             return insets;
         });
         setContentView(windowContent);
-        WindowInsetsController controller = getWindow().getInsetsController();
-        if (controller != null) {
-            int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-            controller.setSystemBarsAppearance(light, light);
-        }
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         app.addListener(listener);
@@ -121,13 +139,24 @@ public final class MainActivity extends Activity {
         shelfStatus.clear();
         LinearLayout root = column(this);
         TextView heading = label(this, switch (tab) {
-            case LIBRARY -> "Beryf Reader";
+            case LIBRARY -> getString(R.string.app_name);
             case IMPORT -> "インポート";
             case SETTINGS -> "設定";
         }, 30, INK);
         heading.setAccessibilityHeading(true);
-        heading.setPadding(dp(this, 22), dp(this, 16), dp(this, 22), dp(this, 11));
-        root.addView(heading);
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(this, 22), dp(this, 16), dp(this, 22), dp(this, 11));
+        if (tab == Tab.LIBRARY) {
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(R.mipmap.ic_launcher);
+            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams iconLayout = new LinearLayout.LayoutParams(dp(this, 42), dp(this, 42));
+            iconLayout.setMarginEnd(dp(this, 12));
+            header.addView(icon, iconLayout);
+        }
+        header.addView(heading);
+        root.addView(header);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);

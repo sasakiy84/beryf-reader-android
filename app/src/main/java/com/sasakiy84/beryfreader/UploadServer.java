@@ -28,12 +28,19 @@ final class UploadServer implements AutoCloseable {
     private final ServerSocket server;
     private final String authority;
     private final String session;
+    private final String page;
     private Socket client;
     private boolean closed;
 
     UploadServer(ReaderApp app) throws IOException {
         this.app = app;
         InetAddress address = lanAddress();
+        try (InputStream icon = app.getAssets().open("branding/beryf.svg")) {
+            page = PAGE.formatted(cssColor(R.color.beryf_paper), cssColor(R.color.beryf_ink),
+                    cssColor(R.color.beryf_surface), cssColor(R.color.beryf_outline),
+                    cssColor(R.color.beryf_green), cssColor(R.color.beryf_cream),
+                    new String(icon.readAllBytes(), StandardCharsets.UTF_8));
+        }
         byte[] token = new byte[16];
         new SecureRandom().nextBytes(token);
         session = "/" + HexFormat.of().formatHex(token) + "/";
@@ -50,6 +57,10 @@ final class UploadServer implements AutoCloseable {
 
     String url() {
         return "http://" + authority + session;
+    }
+
+    private String cssColor(int resource) {
+        return String.format(Locale.ROOT, "#%06x", app.getColor(resource) & 0xffffff);
     }
 
     private static InetAddress lanAddress() throws IOException {
@@ -118,7 +129,7 @@ final class UploadServer implements AutoCloseable {
                 || !origin.equals(headers.getOrDefault("origin", origin))) {
             respond(output, "403 Forbidden", "text/plain", "端末に表示された URL を開いてください。");
         } else if (method.equals("GET") && path.equals(session)) {
-            respond(output, "200 OK", "text/html", PAGE);
+            respond(output, "200 OK", "text/html", page);
         } else if (method.equals("POST") && path.startsWith(session + "upload?name=")) {
             upload(input, output, path.substring((session + "upload?name=").length()), headers);
         } else {
@@ -222,16 +233,20 @@ final class UploadServer implements AutoCloseable {
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Beryf Reader に取り込む</title>
             <style>
-              *{box-sizing:border-box}body{margin:0;background:#f3f0e7;color:#232c27;
+              :root{--paper:%s;--ink:%s;--surface:%s;--outline:%s;--green:%s;--cream:%s}
+              *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);
                  font:1rem/1.6 system-ui,sans-serif}main{max-width:42rem;margin:8vh auto;padding:1.5rem}
-              h1{font-size:clamp(1.6rem,5vw,2.4rem);line-height:1.2}section{
-                 display:grid;gap:1rem;border:1px solid #b8c2b6;border-radius:1.25rem;
-                 background:#fffcf5;padding:clamp(1.2rem,5vw,2rem)}p{margin:0}
-              button{font:inherit;color:white;background:#215a50;border:0;border-radius:.7rem;
+              header{display:flex;align-items:center;gap:.85rem;margin-bottom:1.25rem}
+              header svg{display:block;width:3rem;height:3rem}
+              h1{font-size:clamp(1.6rem,5vw,2.4rem);line-height:1.2;margin:0}section{
+                 display:grid;gap:1rem;border:1px solid var(--outline);border-radius:1.25rem;
+                 background:var(--surface);padding:clamp(1.2rem,5vw,2rem)}p{margin:0}
+              button{font:inherit;color:var(--cream);background:var(--green);border:0;border-radius:.7rem;
                  padding:.75rem 1rem;min-height:3rem}button:disabled{opacity:.55}
-              input{font:inherit;max-width:100%}ul{padding-left:1.4rem;overflow-wrap:anywhere}
+              input{font:inherit;max-width:100%%}ul{margin:0;padding-left:1.4rem;overflow-wrap:anywhere}
+              :focus-visible{outline:2px solid var(--green);outline-offset:3px}
             </style>
-            <main><h1>Beryf Reader に取り込む</h1><section>
+            <main><header><span aria-hidden="true">%s</span><h1>Beryf Reader に取り込む</h1></header><section>
               <p>PDF・EPUB・Markdown</p>
               <input type="file" id="files" accept=".pdf,.epub,.md,.markdown" multiple aria-label="取り込むファイル">
               <button id="send">端末に送信</button>

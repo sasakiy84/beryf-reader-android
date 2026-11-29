@@ -4,8 +4,8 @@
     <string name="page_position">%1$d / %2$d</string>
     <style name="Theme.Beryf" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:windowBackground">#FBF8F0</item>
-        <item name="android:colorAccent">#21594F</item>
+        <item name="android:windowBackground">@color/beryf_paper</item>
+        <item name="android:colorAccent">@color/beryf_green</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>
