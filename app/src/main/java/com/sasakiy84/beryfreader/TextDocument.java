@@ -45,8 +45,15 @@ final class TextDocument {
 
     static SpannableStringBuilder epub(EpubBook book, int index, Resources resources, int width) throws IOException {
         String base = book.chapters().get(index);
-        String body = HIDDEN.matcher(HEAD.matcher(book.chapter(index)).replaceFirst("")).replaceAll("");
-        return parse(body, new Illustrations(book, base, resources, Math.min(width, MAX_IMAGE_EDGE)));
+        return parse(epubBody(book, index), new Illustrations(book, base, resources, Math.min(width, MAX_IMAGE_EDGE)));
+    }
+
+    static String epubText(EpubBook book, int index) throws IOException {
+        return parse(epubBody(book, index), null).toString();
+    }
+
+    private static String epubBody(EpubBook book, int index) throws IOException {
+        return HIDDEN.matcher(HEAD.matcher(book.chapter(index)).replaceFirst("")).replaceAll("");
     }
 
     private static SpannableStringBuilder parse(String markup, Html.ImageGetter images) {

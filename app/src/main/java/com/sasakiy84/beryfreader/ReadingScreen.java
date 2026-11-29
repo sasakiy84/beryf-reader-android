@@ -8,18 +8,23 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.text.InputType;
+import android.text.Spannable;
 import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.method.LinkMovementMethod;
+import android.text.style.BackgroundColorSpan;
 import android.text.style.ClickableSpan;
 import android.text.style.URLSpan;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -62,16 +67,22 @@ final class ReadingScreen {
 
     private EpubBook epubBook;
     private ScrollView documentScroll;
+    private TextView documentText;
     private int documentRequest;
     private int section;
     private int restoredOffset;
     private boolean active = true;
+    private String searchQuery = "";
+    private DocumentSearch.Selection searchMatch;
+    private boolean focusSearchMatch;
+    private TextView highlightedText;
+    private BackgroundColorSpan searchHighlight;
 
     private record TextBlock(TextView view, List<PdfPages.Line> lines) {}
     private record PdfBlock(List<PdfPages.Line> text, PdfPages.Line image, Bitmap preview) {}
 
     ReadingScreen(Activity context, ReaderApp app, SharedPreferences preferences, DocumentStore.Book book,
-            int fontSize, Runnable goBack) {
+            int fontSize, DocumentSearch.Selection searchSelection, Runnable goBack) {
         this.context = context;
         this.app = app;
         this.preferences = preferences;
@@ -89,6 +100,9 @@ final class ReadingScreen {
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setPadding(dp(context, 12), 0, dp(context, 8), 0);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        var search = iconButton(context, R.drawable.ic_reader_search, "資料内検索", this::searchBook);
+        if (isPdf()) ((LinearLayout.LayoutParams) search.getLayoutParams()).setMarginEnd(dp(context, 6));
+        header.addView(search);
         if (isPdf()) {
             header.addView(iconButton(context, R.drawable.ic_reader_pages, "ページ一覧", this::pickSection));
             modeButton = new ToggleButton(context);
@@ -129,7 +143,18 @@ final class ReadingScreen {
 
         int stored = preferences.getInt(book.id() + ".section", 0);
         int initial = Math.min(book.sections() - 1, Math.max(0, stored));
-        showSection(initial, preferences.getInt(book.id() + ".offset", 0));
+        int offset = preferences.getInt(book.id() + ".offset", 0);
+        if (searchSelection != null) {
+            searchQuery = searchSelection.query();
+            int target = searchSelection.hit().section();
+            if (target >= 0 && target < book.sections()) {
+                searchMatch = searchSelection;
+                focusSearchMatch = true;
+                initial = target;
+                offset = 0;
+            }
+        }
+        showSection(initial, offset);
     }
 
     View view() {
@@ -138,6 +163,82 @@ final class ReadingScreen {
 
     String bookId() {
         return book.id();
+    }
+
+    private void searchBook() {
+        SearchDialog.show(context, app, book, searchQuery, this::showSearchMatch);
+    }
+
+    private void showSearchMatch(DocumentSearch.Selection selection) {
+        searchQuery = selection.query();
+        int target = selection.hit().section();
+        if (target < 0) return;
+        searchMatch = selection;
+        focusSearchMatch = true;
+        if (drawer != null && drawer.isExpanded()) drawer.collapse();
+        if (target == section) highlightSearchMatch();
+        else showSection(target, 0);
+    }
+
+    private void highlightSearchMatch() {
+        clearSearchHighlight();
+        if (searchMatch == null || searchMatch.hit().section() != section) return;
+        DocumentSearch.Hit hit = searchMatch.hit();
+        List<TextView> views = isPdf() ? pdfText.stream().map(TextBlock::view).toList()
+                : documentText == null ? List.of() : List.of(documentText);
+        if (hit.block() < views.size()) {
+            TextView view = views.get(hit.block());
+            CharSequence current = view.getText();
+            if (hit.end() <= current.length() && JapaneseSearch.findTerm(
+                    JapaneseSearch.fold(current.subSequence(hit.start(), hit.end())), hit.term()) >= 0) {
+                showHighlight(view, new JapaneseSearch.Range(hit.start(), hit.end()));
+                return;
+            }
+        }
+        // A PDF's OCR index can be replaced between searching and opening the result.
+        for (TextView view : views) {
+            JapaneseSearch.Text current = new JapaneseSearch.Text(view.getText());
+            int start = JapaneseSearch.findTerm(current.folded, hit.term());
+            if (start >= 0) {
+                showHighlight(view, current.originalRange(start, start + hit.term().length()));
+                return;
+            }
+        }
+    }
+
+    private void showHighlight(TextView view, JapaneseSearch.Range range) {
+        if (!(view.getText() instanceof Spannable)) view.setText(view.getText(), TextView.BufferType.SPANNABLE);
+        Spannable content = (Spannable) view.getText();
+        searchHighlight = new BackgroundColorSpan(context.getColor(R.color.beryf_search_match));
+        highlightedText = view;
+        content.setSpan(searchHighlight, range.start(), range.end(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        view.invalidate();
+        if (!focusSearchMatch) return;
+        DocumentSearch.Selection expected = searchMatch;
+        root.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                root.getViewTreeObserver().removeOnPreDrawListener(this);
+                var layout = view.getLayout();
+                if (active && focusSearchMatch && searchMatch == expected && highlightedText == view && layout != null) {
+                    focusSearchMatch = false;
+                    int line = layout.getLineForOffset(range.start());
+                    int last = Math.min(line + 2, layout.getLineForOffset(range.end() - 1));
+                    int padding = view.getTotalPaddingTop();
+                    view.requestRectangleOnScreen(new Rect(0, padding + layout.getLineTop(line),
+                            view.getWidth(), padding + layout.getLineBottom(last)), true);
+                    savePosition();
+                }
+                return true;
+            }
+        });
+    }
+
+    private void clearSearchHighlight() {
+        if (highlightedText != null && highlightedText.getText() instanceof Spannable current) {
+            current.removeSpan(searchHighlight);
+        }
+        highlightedText = null;
+        searchHighlight = null;
     }
 
     private boolean isPdf() {
@@ -172,6 +273,7 @@ final class ReadingScreen {
         savePosition();
         active = false;
         if (pdfLoad != null) pdfLoad.cancel(true);
+        clearSearchHighlight();
         removeDrawer();
     }
 
@@ -179,6 +281,11 @@ final class ReadingScreen {
         if (index < 0 || index >= book.sections()) return;
         if (index == section && (pdfScroll != null || documentScroll != null)) return;
         section = index;
+        if (searchMatch != null && searchMatch.hit().section() != section) {
+            clearSearchHighlight();
+            searchMatch = null;
+            focusSearchMatch = false;
+        }
         restoredOffset = Math.max(0, scrollOffset);
         preferences.edit().putInt(book.id() + ".section", section)
                 .putInt(book.id() + ".offset", restoredOffset).apply();
@@ -194,6 +301,7 @@ final class ReadingScreen {
         if (pdfLoad != null) pdfLoad.cancel(true);
         removeDrawer();
         documentScroll = null;
+        documentText = null;
         content.removeAllViews();
         if (isPdf()) {
             buildPdf();
@@ -256,7 +364,7 @@ final class ReadingScreen {
     private void checkPdfIndex() {
         int index = section;
         File latest = app.books.pdfIndex(book, index);
-        File file = latest.isFile() ? latest : app.books.previousPdfIndex(book, index);
+        File file = app.books.readablePdfIndex(book, index);
         boolean failed = app.books.indexError(book).isFile();
         retry.setVisibility(failed && !latest.equals(file) ? View.VISIBLE : View.GONE);
         if (!file.isFile()) {
@@ -296,36 +404,31 @@ final class ReadingScreen {
                 displayedIndex = true;
                 restoredOffset = previousOffset;
                 restoreScroll(current);
+                highlightSearchMatch();
             });
         });
     }
 
     private List<PdfBlock> readPdfBlocks(File file, int index) throws Exception {
-        List<PdfPages.Line> lines = PdfPages.read(file);
-        if (lines.stream().noneMatch(line -> line.kind().isImage())) {
-            return lines.stream().anyMatch(PdfText::isReadable) ? List.of(new PdfBlock(lines, null, null)) : List.of();
-        }
-
+        List<PdfText.Block> layout = PdfText.blocks(PdfPages.read(file));
         List<PdfBlock> blocks = new ArrayList<>();
-        List<PdfPages.Line> paragraphLines = new ArrayList<>();
-        try (var renderer = PdfPages.open(app.books.original(book))) {
-            for (PdfPages.Line line : lines) {
+        boolean illustrated = layout.stream().anyMatch(block -> block.image() != null);
+        try (var renderer = illustrated ? PdfPages.open(app.books.original(book)) : null) {
+            for (PdfText.Block block : layout) {
                 if (Thread.currentThread().isInterrupted()) break;
-                if (PdfText.isReadable(line)) paragraphLines.add(line);
-                if (!line.kind().isImage()) continue;
-                if (!paragraphLines.isEmpty()) {
-                    blocks.add(new PdfBlock(paragraphLines, null, null));
-                    paragraphLines = new ArrayList<>();
+                PdfPages.Line illustration = block.image();
+                if (illustration == null) {
+                    blocks.add(new PdfBlock(block.text(), null, null));
+                    continue;
                 }
                 try {
-                    Bitmap bitmap = PdfPages.renderRegion(renderer, index, line.box(), 720);
-                    blocks.add(new PdfBlock(null, line, bitmap));
+                    Bitmap bitmap = PdfPages.renderRegion(renderer, index, illustration.box(), 720);
+                    blocks.add(new PdfBlock(null, illustration, bitmap));
                 } catch (RuntimeException | OutOfMemoryError error) {
                     Log.w("BeryfReader", "Could not display inline PDF image", error);
                 }
             }
         }
-        if (!paragraphLines.isEmpty()) blocks.add(new PdfBlock(paragraphLines, null, null));
         return blocks;
     }
 
@@ -413,6 +516,7 @@ final class ReadingScreen {
         if (originalMode) addDrawer();
         else removeDrawer();
         updatePdfText();
+        highlightSearchMatch();
     }
 
     private void updateToggleAppearance() {
@@ -513,9 +617,11 @@ final class ReadingScreen {
             page.setMovementMethod(LinkMovementMethod.getInstance());
         }
         page.setPadding(dp(context, 22), dp(context, 16), dp(context, 22), dp(context, 32));
+        documentText = page;
         documentScroll.addView(page);
         content.addView(documentScroll, new FrameLayout.LayoutParams(-1, -1));
         restoreScroll(documentScroll);
+        highlightSearchMatch();
     }
 
     private void openLink(EpubBook epub, int index, String href) {

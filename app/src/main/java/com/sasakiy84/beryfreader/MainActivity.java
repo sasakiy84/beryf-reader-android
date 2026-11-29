@@ -52,6 +52,7 @@ public final class MainActivity extends Activity {
     private final Map<String, TextView> shelfStatus = new HashMap<>();
     private boolean importing;
     private String importMessage = "";
+    private String libraryQuery = "";
     private LinearLayout importNetworkControls;
     private final ReaderApp.Listener listener = this::bookChanged;
     private final Runnable lanListener = this::refreshNetworkControls;
@@ -153,7 +154,12 @@ public final class MainActivity extends Activity {
             iconLayout.setMarginEnd(dp(this, 12));
             header.addView(icon, iconLayout);
         }
-        header.addView(heading);
+        if (tab == Tab.LIBRARY) {
+            header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+            header.addView(iconButton(this, R.drawable.ic_reader_search, "全体検索", this::searchLibrary));
+        } else {
+            header.addView(heading);
+        }
         root.addView(header);
 
         ScrollView scroll = new ScrollView(this);
@@ -462,10 +468,21 @@ public final class MainActivity extends Activity {
     }
 
     private void openBook(DocumentStore.Book book) {
+        openBook(book, null);
+    }
+
+    private void openBook(DocumentStore.Book book, DocumentSearch.Selection searchSelection) {
         stopLan();
         tab = Tab.LIBRARY;
-        reader = new ReadingScreen(this, app, preferences, book, textSize(), this::showHome);
+        reader = new ReadingScreen(this, app, preferences, book, textSize(), searchSelection, this::showHome);
         replaceContent(reader.view());
+    }
+
+    private void searchLibrary() {
+        SearchDialog.show(this, app, null, libraryQuery, selection -> {
+            libraryQuery = selection.query();
+            openBook(selection.hit().book(), selection);
+        });
     }
 
     private void bookChanged(DocumentStore.Book book) {

@@ -10,6 +10,7 @@
     <color name="beryf_tint">#DCE7D9</color>
     <color name="beryf_outline">#ABBCAF</color>
     <color name="beryf_selection">#C9DDCD</color>
+    <color name="beryf_search_match">#EBDBA5</color>
     <color name="beryf_original_backdrop">#E2E7D9</color>
     <color name="beryf_target_fill">#33C9AF60</color>
     <color name="beryf_target_stroke">#765B25</color>

@@ -93,8 +93,9 @@ final class DocumentStore {
         return new File(new File(root, book.id()), "pdf-layout-2-" + section + ".json");
     }
 
-    File previousPdfIndex(Book book, int section) {
-        return new File(new File(root, book.id()), "pdf-" + section + ".json");
+    File readablePdfIndex(Book book, int section) {
+        File latest = pdfIndex(book, section);
+        return latest.isFile() ? latest : new File(new File(root, book.id()), "pdf-" + section + ".json");
     }
 
     File indexError(Book book) {

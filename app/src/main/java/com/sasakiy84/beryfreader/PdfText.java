@@ -15,6 +15,26 @@ import java.util.function.Consumer;
 final class PdfText {
     private PdfText() {}
 
+    record Block(List<PdfPages.Line> text, PdfPages.Line image) {}
+
+    static List<Block> blocks(List<PdfPages.Line> lines) {
+        List<Block> blocks = new ArrayList<>();
+        List<PdfPages.Line> text = new ArrayList<>();
+        for (PdfPages.Line line : lines) {
+            if (line.kind().isImage()) {
+                if (!text.isEmpty()) {
+                    blocks.add(new Block(text, null));
+                    text = new ArrayList<>();
+                }
+                blocks.add(new Block(List.of(), line));
+            } else if (isReadable(line)) {
+                text.add(line);
+            }
+        }
+        if (!text.isEmpty()) blocks.add(new Block(text, null));
+        return blocks;
+    }
+
     static CharSequence reflow(List<PdfPages.Line> lines, Consumer<RectF> showOriginal) {
         SpannableStringBuilder text = new SpannableStringBuilder();
         LineSpacing horizontal = spacing(lines, false);

@@ -30,16 +30,19 @@ public final class ReaderApp extends Application {
 
     private final ExecutorService recognition = Executors.newSingleThreadExecutor();
     final ExecutorService files = Executors.newFixedThreadPool(2);
+    final ExecutorService searches = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Set<String> scheduled = new HashSet<>();
     private final Set<Listener> listeners = new CopyOnWriteArraySet<>();
     private final Set<Runnable> lanListeners = new HashSet<>();
     private LanStatus lanStatus = LanStatus.IDLE;
     DocumentStore books;
+    SearchIndex searchIndex;
 
     @Override public void onCreate() {
         super.onCreate();
         books = new DocumentStore(this);
+        searchIndex = new SearchIndex(this);
         files.execute(() -> {
             for (DocumentStore.Book book : books.list()) {
                 if (!books.indexError(book).exists()) index(book);
