@@ -64,8 +64,11 @@ final class PdfThumbnails extends BaseAdapter {
         dialog.show();
         int rows = 1 + (count - 1) / columns;
         int maxHeight = Math.min(dp(context, 640), Math.round(bounds.height() * 0.8f));
-        int height = (int) Math.min(maxHeight, dp(context, 24) + (long) rows * dp(context, 158));
-        dialog.getWindow().setLayout(-1, height);
+        var window = dialog.getWindow();
+        View decor = window.getDecorView();
+        int inset = Math.max(dp(context, 32), decor.getPaddingTop() + decor.getPaddingBottom());
+        int height = (int) Math.min(maxHeight, inset + dp(context, 24) + (long) rows * dp(context, 158));
+        window.setLayout(-1, height);
     }
 
     @Override public int getCount() { return count; }

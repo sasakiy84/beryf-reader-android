@@ -13,7 +13,9 @@ import org.json.JSONException;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 final class PdfPages {
     record Line(RectF box, String text, boolean vertical, OcrLine.Kind kind) {}
@@ -90,12 +92,14 @@ final class PdfPages {
     static List<Line> read(File file) throws IOException, JSONException {
         JSONArray result = new JSONArray(DocumentStore.readUtf8(file));
         List<Line> lines = new ArrayList<>(result.length());
+        Set<RectF> imageRegions = new HashSet<>();
         for (int i = 0; i < result.length(); i++) {
             JSONArray line = result.getJSONArray(i);
             RectF box = new RectF((float) line.getDouble(0), (float) line.getDouble(1),
                     (float) line.getDouble(2), (float) line.getDouble(3));
-            lines.add(new Line(box, line.getString(4), line.getBoolean(5),
-                    OcrLine.Kind.valueOf(line.getString(6))));
+            OcrLine.Kind kind = OcrLine.Kind.valueOf(line.getString(6));
+            if (kind.isImage() && !imageRegions.add(box)) continue;
+            lines.add(new Line(box, line.getString(4), line.getBoolean(5), kind));
         }
         return lines;
     }

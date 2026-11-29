@@ -150,7 +150,7 @@ final class OcrEngine implements AutoCloseable {
         for (Detection candidate : candidates) {
             boolean duplicate = false;
             for (Detection other : kept) {
-                if (candidate.kind != other.kind) continue;
+                if (candidate.kind != other.kind && !(candidate.kind.isImage() && other.kind.isImage())) continue;
                 float area = overlapArea(candidate.box, other.box);
                 float union = candidate.box.width() * (float) candidate.box.height()
                         + other.box.width() * (float) other.box.height() - area;
