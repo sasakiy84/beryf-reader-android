@@ -1,0 +1,99 @@
+name: Release Android
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Fetch and verify NDLOCR-Lite assets
+        run: bash scripts/fetch-ocr-models.sh
+      - name: Build unsigned APK
+        run: ./gradlew --no-daemon --dependency-verification=strict assembleRelease "-PreleaseVersion=${RELEASE_TAG#v}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unsigned-apk
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: unsigned-apk
+          path: unsigned
+      - name: Sign APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${ANDROID_KEYSTORE_BASE64:?Configure the ANDROID_KEYSTORE_BASE64 secret}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?Configure the ANDROID_KEYSTORE_PASSWORD secret}"
+          umask 077
+          ANDROID_KEYSTORE_PATH=$(mktemp "$RUNNER_TEMP/beryf-release.XXXXXXXX.p12")
+          export ANDROID_KEYSTORE_PATH
+          trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          unset ANDROID_KEYSTORE_BASE64
+          bash scripts/sign-release.sh unsigned/app-release-unsigned.apk "dist/beryf-reader-$RELEASE_TAG.apk"
+      - name: Verify package metadata and create checksum
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-release-apk.py "dist/beryf-reader-$RELEASE_TAG.apk"
+          cd dist
+          apk="beryf-reader-$RELEASE_TAG.apk"
+          metadata=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk")
+          grep -F "package: name='com.sasakiy84.beryfreader'" <<< "$metadata"
+          grep -F "versionName='${RELEASE_TAG#v}'" <<< "$metadata"
+          grep -Fx "sdkVersion:'36'" <<< "$metadata"
+          grep -Fx "targetSdkVersion:'36'" <<< "$metadata"
+          grep -F "launchable-activity: name='com.sasakiy84.beryfreader.MainActivity'" <<< "$metadata"
+          sha256sum "$apk" > SHA256SUMS
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          notes=()
+          if [[ -f "docs/releases/$RELEASE_TAG.md" ]]; then
+            notes=(--notes-file "docs/releases/$RELEASE_TAG.md")
+          fi
+          gh release create "$RELEASE_TAG" "dist/beryf-reader-$RELEASE_TAG.apk" dist/SHA256SUMS \
+            --verify-tag --title "Beryf Reader $RELEASE_TAG" --generate-notes "${notes[@]}"

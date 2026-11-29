@@ -1,0 +1,41 @@
+# Beryf Reader
+
+PDF・EPUB・Markdown を Android で読めるアプリです。PDF はスマホの画面幅に合わせて本文を表示し、気になる箇所を元のページ画像で確認できます。
+
+[最新版の APK をダウンロード](https://github.com/sasakiy84/beryf-reader-android/releases/latest)。Android 16 以降の arm64 端末に対応します。
+
+## 使い方
+
+1. 「インポート」でファイルを選びます。PC から送る場合は「受け付けを開始」を押し、同じネットワーク上の PC のブラウザで表示された URL を開きます。
+2. 「一覧」から文書を開きます。PDF は同梱の NDLOCR-Lite で端末上で認識し、認識が済んだページから本文を読めます。
+3. 通常モードでは本文を長押しして選択できます。PDF で元の紙面を見るときは「原本参照」に切り替えて本文をタップします。画像をピンチして拡大・縮小でき、下部パネルを下にドラッグすると閉じます。
+
+対応ファイルはパスワードのない PDF、リフロー型の DRM なし EPUB、UTF-8 の Markdown（`.md`、`.markdown`）です。端末内に保存した文書はオフラインで読めます。
+
+EPUB の本文と挿絵は、アプリ共通の読書スタイルで表示します。
+
+## ビルドとリリース
+
+Linux では JDK 21、Android SDK Platform 36、Build Tools 36.0.0 を用意します。モデルを取得してから Gradle を実行します。
+
+```sh
+bash scripts/fetch-ocr-models.sh
+./gradlew --dependency-verification=strict assembleDebug lintDebug assembleRelease
+```
+
+GitHub Actions は `vX.Y.Z` タグを受け取り、タグからバージョンを設定して未署名 APK をビルドする。別のジョブで署名と検証を行い、署名済み APK と `SHA256SUMS` を GitHub Releases に公開する。[方解抄のリリース手順](https://github.com/sasakiy84/excerpt-memo-ocr-android/blob/main/docs/release.md)
+
+初回公開の前に、エイリアス `beryf-reader-release` の配布用 PKCS#12 鍵を用意し、リポジトリの GitHub Actions Secrets を設定する。
+
+| シークレット | 値 |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | PKCS#12 キーストアファイルを Base64 でエンコードした値 |
+| `ANDROID_KEYSTORE_PASSWORD` | キーストアと鍵に共通のパスワード |
+
+公開後の更新にも同じ署名鍵を使う。鍵とパスワードは Git や配布物に含めず、別途保管する。
+
+## ライセンス
+
+アプリのコードは MIT License。NDLOCR-Lite、ONNX Runtime、CommonMark、AndroidSVG の出典とライセンスは、アプリの「設定」から確認できます。[同梱ライセンス](app/src/main/assets/licenses)
+
+Beryf は、鉱物の名前「Beryl（ベリル）」と、要点や概要を意味する「Brief（ブリーフ）」を組み合わせた名前です。

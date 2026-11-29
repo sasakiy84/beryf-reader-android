@@ -1,0 +1,16 @@
+NDLOCR-Lite 2.0.0 — National Diet Library, Japan
+https://github.com/ndl-lab/ndlocr-lite/releases/tag/2.0.0
+CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/
+NDLOCR-Lite のモデルと文字表を同梱しています。検出モデルのバックボーンは DINOv3 を蒸留した ViT-Tiny で、DINOv3 License が適用されます。
+
+Android 向けの推論処理と読み順推定は方解抄（Copyright © 2026 sasakiy84、MIT）から改変しました。
+https://github.com/sasakiy84/excerpt-memo-ocr-android
+
+ONNX Runtime — Microsoft、MIT
+https://github.com/microsoft/onnxruntime
+
+commonmark-java — BSD 2-Clause
+https://github.com/commonmark/commonmark-java
+
+AndroidSVG — Paul LeBeau、Apache 2.0
+https://github.com/BigBadaboom/androidsvg
