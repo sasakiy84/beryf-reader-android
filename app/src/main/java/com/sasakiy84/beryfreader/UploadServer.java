@@ -37,8 +37,7 @@ final class UploadServer implements AutoCloseable {
         InetAddress address = lanAddress();
         try (InputStream icon = app.getAssets().open("branding/beryf.svg")) {
             page = PAGE.formatted(cssColor(R.color.beryf_paper), cssColor(R.color.beryf_ink),
-                    cssColor(R.color.beryf_surface), cssColor(R.color.beryf_outline),
-                    cssColor(R.color.beryf_green), cssColor(R.color.beryf_cream),
+                    cssColor(R.color.beryf_outline), cssColor(R.color.beryf_button_outline),
                     new String(icon.readAllBytes(), StandardCharsets.UTF_8));
         }
         byte[] token = new byte[16];
@@ -233,18 +232,19 @@ final class UploadServer implements AutoCloseable {
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Beryf Reader に取り込む</title>
             <style>
-              :root{--paper:%s;--ink:%s;--surface:%s;--outline:%s;--green:%s;--cream:%s}
+              :root{--paper:%s;--ink:%s;--outline:%s;--button-outline:%s;accent-color:var(--ink)}
               *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);
                  font:1rem/1.6 system-ui,sans-serif}main{max-width:42rem;margin:8vh auto;padding:1.5rem}
               header{display:flex;align-items:center;gap:.85rem;margin-bottom:1.25rem}
               header svg{display:block;width:3rem;height:3rem}
               h1{font-size:clamp(1.6rem,5vw,2.4rem);line-height:1.2;margin:0}section{
-                 display:grid;gap:1rem;border:1px solid var(--outline);border-radius:1.25rem;
-                 background:var(--surface);padding:clamp(1.2rem,5vw,2rem)}p{margin:0}
-              button{font:inherit;color:var(--cream);background:var(--green);border:0;border-radius:.7rem;
+                 display:grid;gap:1rem;border-top:1px solid var(--outline);padding:1.25rem 0}p{margin:0}
+              button{font:inherit;color:#fff;background:var(--ink);border:0;
                  padding:.75rem 1rem;min-height:3rem}button:disabled{opacity:.55}
               input{font:inherit;max-width:100%%}ul{margin:0;padding-left:1.4rem;overflow-wrap:anywhere}
-              :focus-visible{outline:2px solid var(--green);outline-offset:3px}
+              input::file-selector-button{font:inherit;color:var(--ink);background:transparent;
+                 border:1px solid var(--button-outline);padding:.4rem .65rem;margin-inline-end:.75rem}
+              :focus-visible{outline:2px solid var(--ink);outline-offset:3px}
             </style>
             <main><header><span aria-hidden="true">%s</span><h1>Beryf Reader に取り込む</h1></header><section>
               <p>PDF・EPUB・Markdown</p>

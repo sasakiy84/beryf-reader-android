@@ -81,9 +81,11 @@ final class PdfThumbnails extends BaseAdapter {
         cell.position = position;
         cell.number.setText(String.valueOf(position + 1));
         cell.setContentDescription("ページ " + (position + 1));
-        cell.setStateDescription(position == current ? "表示中" : null);
-        cell.setBackground(surface(context, position == current ? LIGHT_GREEN : CARD,
-                position == current ? GREEN : STROKE, 10));
+        boolean selected = position == current;
+        cell.setStateDescription(selected ? "表示中" : null);
+        var border = surface(context, SURFACE, selected ? INK : STROKE);
+        if (selected) border.setStroke(dp(context, 2), context.getColor(INK));
+        cell.setBackground(border);
 
         Bitmap cached = thumbnails.get(position);
         cell.preview.setImageBitmap(cached);

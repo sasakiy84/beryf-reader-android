@@ -3,10 +3,12 @@
     <string name="app_name">Beryf Reader</string>
     <string name="pdf_mode" translatable="false">PDF</string>
     <string name="page_position">%1$d / %2$d</string>
+    <string name="library_imported_at">取り込み %1$s %2$s</string>
+    <string name="library_edit_book">「%1$s」を編集</string>
     <style name="Theme.Beryf" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowBackground">@color/beryf_paper</item>
-        <item name="android:colorAccent">@color/beryf_green</item>
+        <item name="android:colorAccent">@color/beryf_ink</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>

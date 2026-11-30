@@ -2,6 +2,9 @@ package com.sasakiy84.beryfreader;
 
 import static com.sasakiy84.beryfreader.ReaderUi.*;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -10,6 +13,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -19,11 +23,14 @@ import android.widget.TextView;
 @SuppressLint("ViewConstructor")
 final class PdfDrawer extends LinearLayout {
     private final int handleHeight;
+    private final int closeThreshold;
     private final Runnable load;
     private final DrawerHandle handle;
     private final FrameLayout viewport;
     private final OriginalPageView page;
     private final ProgressBar progress;
+    private final TextView error;
+    private ValueAnimator closing;
     private boolean requested;
     private boolean expanded;
 
@@ -31,22 +38,26 @@ final class PdfDrawer extends LinearLayout {
         super(context);
         this.load = load;
         setOrientation(VERTICAL);
-        setBackground(surface(context, CARD, STROKE, 16));
-        setClipToOutline(true);
-        setElevation(dp(context, 6));
+        setBackground(surface(context, SURFACE, STROKE));
         handleHeight = dp(context, 48);
+        closeThreshold = handleHeight + dp(context, 52);
         handle = new DrawerHandle(context);
         View grip = new View(context);
-        grip.setBackground(surface(context, MUTED, 0, 3));
-        handle.addView(grip, new FrameLayout.LayoutParams(dp(context, 40), dp(context, 5), Gravity.CENTER));
+        grip.setBackgroundResource(MUTED);
+        handle.addView(grip, new FrameLayout.LayoutParams(dp(context, 40), dp(context, 4), Gravity.CENTER));
         addView(handle, new LinearLayout.LayoutParams(-1, handleHeight));
 
         viewport = new FrameLayout(context);
         page = new OriginalPageView(context);
+        page.setBackgroundResource(R.color.beryf_original_backdrop);
         viewport.addView(page, new FrameLayout.LayoutParams(-1, -1));
         progress = new ProgressBar(context);
         progress.setContentDescription("PDF ページを読み込み中");
         viewport.addView(progress, new FrameLayout.LayoutParams(dp(context, 32), dp(context, 32), Gravity.CENTER));
+        error = text(context, "PDF ページを表示できませんでした。", 14, MUTED);
+        error.setGravity(Gravity.CENTER);
+        error.setVisibility(GONE);
+        viewport.addView(error, new FrameLayout.LayoutParams(-1, -1));
         viewport.setVisibility(GONE);
         addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
         setLayoutParams(new LinearLayout.LayoutParams(-1, handleHeight));
@@ -56,27 +67,59 @@ final class PdfDrawer extends LinearLayout {
     boolean isExpanded() { return expanded; }
 
     void expand() {
-        if (!expanded) resize(openHeight());
+        if (expanded && closing == null) return;
+        cancelClose();
+        resize(openHeight());
     }
 
-    void collapse() { resize(handleHeight); }
+    void collapse() {
+        if (!expanded || closing != null) return;
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            resize(handleHeight);
+            return;
+        }
+        ValueAnimator animation = ValueAnimator.ofInt(getLayoutParams().height, handleHeight);
+        closing = animation;
+        animation.setDuration(180);
+        animation.setInterpolator(new DecelerateInterpolator());
+        animation.addUpdateListener(value -> resize((int) value.getAnimatedValue()));
+        animation.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator ended) {
+                if (closing == ended) closing = null;
+            }
+        });
+        animation.start();
+    }
+
+    void resetPage() {
+        requested = false;
+        page.setPage(null, null);
+        error.setVisibility(GONE);
+        progress.setVisibility(VISIBLE);
+        loadIfVisible();
+    }
 
     void setPage(Bitmap bitmap, RectF highlight) {
         progress.setVisibility(GONE);
-        if (bitmap != null) {
-            page.setPage(bitmap, highlight);
-        } else {
-            TextView error = text(getContext(), "PDF ページを表示できませんでした。", 14, MUTED);
-            error.setGravity(Gravity.CENTER);
-            viewport.addView(error, new FrameLayout.LayoutParams(-1, -1));
-        }
+        error.setVisibility(bitmap == null ? VISIBLE : GONE);
+        page.setPage(bitmap, highlight);
     }
 
     void setHighlight(RectF highlight) {
         if (page.hasPage()) page.setHighlight(highlight);
     }
 
-    void dispose() { page.setPage(null, null); }
+    void dispose() {
+        cancelClose();
+        page.setPage(null, null);
+    }
+
+    private void cancelClose() {
+        ValueAnimator animation = closing;
+        if (animation == null) return;
+        closing = null;
+        animation.cancel();
+    }
 
     private int openHeight() {
         return Math.max(handleHeight + dp(getContext(), 96), Math.round(((View) getParent()).getHeight() * 0.46f));
@@ -85,12 +128,21 @@ final class PdfDrawer extends LinearLayout {
     private void resize(int height) {
         int max = Math.max(handleHeight, Math.round(((View) getParent()).getHeight() * 0.87f));
         var layout = getLayoutParams();
-        layout.height = Math.max(handleHeight, Math.min(max, height));
-        setLayoutParams(layout);
-        expanded = layout.height > handleHeight;
-        viewport.setVisibility(expanded ? VISIBLE : GONE);
-        handle.setContentDescription(expanded ? "PDF パネルを閉じる" : "PDF パネルを開く");
-        if (expanded && !requested) {
+        int target = Math.max(handleHeight, Math.min(max, height));
+        if (layout.height != target) {
+            layout.height = target;
+            setLayoutParams(layout);
+        }
+        if (expanded != (target > handleHeight)) {
+            expanded = target > handleHeight;
+            viewport.setVisibility(expanded ? VISIBLE : GONE);
+            handle.setContentDescription(expanded ? "PDF パネルを閉じる" : "PDF パネルを開く");
+        }
+        loadIfVisible();
+    }
+
+    private void loadIfVisible() {
+        if (expanded && closing == null && !requested) {
             requested = true;
             load.run();
         }
@@ -101,6 +153,7 @@ final class PdfDrawer extends LinearLayout {
         private float startY;
         private int startHeight;
         private boolean dragging;
+        private boolean snapped;
 
         DrawerHandle(Context context) {
             super(context);
@@ -119,23 +172,37 @@ final class PdfDrawer extends LinearLayout {
         @Override public boolean onTouchEvent(MotionEvent event) {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN -> {
+                    cancelClose();
                     startY = event.getRawY();
                     startHeight = PdfDrawer.this.getLayoutParams().height;
                     dragging = false;
+                    snapped = false;
                 }
                 case MotionEvent.ACTION_MOVE -> {
+                    if (snapped) return true;
                     int delta = Math.round(startY - event.getRawY());
                     dragging |= Math.abs(delta) > slop;
-                    if (dragging) resize(startHeight + delta);
+                    if (dragging) {
+                        int target = startHeight + delta;
+                        if (target <= closeThreshold && target < PdfDrawer.this.getLayoutParams().height && expanded) {
+                            snapped = true;
+                            collapse();
+                        } else {
+                            resize(target);
+                        }
+                    }
                 }
                 case MotionEvent.ACTION_UP -> {
+                    if (snapped) return true;
                     int delta = Math.round(startY - event.getRawY());
                     int target = startHeight + delta;
                     if (!dragging && Math.abs(delta) <= slop) performClick();
-                    else if (target < handleHeight + dp(getContext(), 52)) collapse();
+                    else if (target <= closeThreshold) collapse();
                     else resize(startHeight == handleHeight ? Math.max(openHeight(), target) : target);
                 }
-                case MotionEvent.ACTION_CANCEL -> resize(startHeight);
+                case MotionEvent.ACTION_CANCEL -> {
+                    if (!snapped) resize(startHeight);
+                }
                 default -> { }
             }
             return true;

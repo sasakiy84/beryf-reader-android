@@ -19,7 +19,11 @@ import org.commonmark.renderer.html.HtmlRenderer;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Converts Markdown and EPUB chapters into selectable text with local illustrations. */
@@ -27,6 +31,22 @@ final class TextDocument {
     private static final int MAX_IMAGE_EDGE = 1800;
     private static final Pattern HEAD = Pattern.compile("(?is)<head(?:\\s+[^>]*)?>.*?</head\\s*>");
     private static final Pattern HIDDEN = Pattern.compile("(?is)<(script|style)\\b[^>]*>.*?</\\1\\s*>");
+    static final Pattern TAG = Pattern.compile(
+            "<!--(?s:.*?)-->|<\\?(?s:.*?)\\?>|<!(?i:doctype)[^>]*>"
+                    + "|<(/?)([a-zA-Z][\\w:.-]*)(?:[^<>\"']++|\"[^\"]*\"|'[^']*')*+>");
+    private static final Pattern PRE_START = Pattern.compile("(?i)<pre(?=[\\s/>])");
+    private static final Pattern TAG_OR_LINE_BREAK = Pattern.compile(TAG.pattern() + "|\\r\\n?|\\n");
+    static final Pattern ATTRIBUTE = Pattern.compile(
+            "\\s+([\\w:.-]+)(?:\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+)))?");
+    static final Set<String> VOID_TAGS = Set.of("area", "base", "br", "col", "embed", "hr",
+            "img", "input", "link", "meta", "param", "source", "track", "wbr");
+    private static final String ANCHOR_TAG = "beryf-jump";
+    private static final String BEFORE_PARAGRAPH = "beryf-paragraph-before";
+    private static final String AFTER_PARAGRAPH = "beryf-paragraph-after";
+    private static final Set<String> PARAGRAPH_TAGS = Set.of("p", "div", "blockquote",
+            "h1", "h2", "h3", "h4", "h5", "h6");
+
+    record EpubSection(SpannableStringBuilder text, int anchor) {}
 
     static {
         SVG.setInternalEntitiesEnabled(false);
@@ -35,37 +55,145 @@ final class TextDocument {
     private TextDocument() {}
 
     static SpannableStringBuilder markdown(String source) {
+        return markdown(source, false);
+    }
+
+    static SpannableStringBuilder markdown(String source, boolean markParagraphs) {
         if (source.startsWith("\uFEFF")) source = source.substring(1);
         var extensions = List.of(TablesExtension.create());
         var document = Parser.builder().extensions(extensions).maxOpenBlockParsers(100).build().parse(source);
         String markup = HtmlRenderer.builder().extensions(extensions).escapeHtml(true).sanitizeUrls(true)
                 .build().render(document);
-        return parse(markup, null);
+        if (markParagraphs) markup = trackParagraphBreaks(markup);
+        return new SpannableStringBuilder(Html.fromHtml(markup, Html.FROM_HTML_MODE_COMPACT, null,
+                new DocumentTags(false, markParagraphs)));
     }
 
-    static SpannableStringBuilder epub(EpubBook book, int index, Resources resources, int width) throws IOException {
-        String base = book.chapters().get(index);
-        return parse(epubBody(book, index), new Illustrations(book, base, resources, Math.min(width, MAX_IMAGE_EDGE)));
+    static EpubSection epub(EpubPages pages, int index, Resources resources, int width, String fragment,
+            boolean markParagraphs) throws IOException {
+        var images = new Illustrations(pages.book(), pages.path(index), resources, Math.min(width, MAX_IMAGE_EDGE),
+                MAX_IMAGE_EDGE, 8_000_000);
+        return parseEpub(pages.markup(index), images, fragment, markParagraphs);
     }
 
-    static String epubText(EpubBook book, int index) throws IOException {
-        return parse(epubBody(book, index), null).toString();
+    static SpannableStringBuilder epubPreview(EpubBook book, Resources resources, int width, int height, int length)
+            throws IOException {
+        String body = EpubPages.firstPageMarkup(book);
+        return parseEpub(body.substring(0, Math.min(length, body.length())),
+                new Illustrations(book, book.chapters().get(0), resources, width, height, 900_000), null, false).text();
     }
 
-    private static String epubBody(EpubBook book, int index) throws IOException {
-        return HIDDEN.matcher(HEAD.matcher(book.chapter(index)).replaceFirst("")).replaceAll("");
+    static String epubText(EpubPages pages, int index) throws IOException {
+        return parseEpub(pages.markup(index), null, null, false).text().toString();
     }
 
-    private static SpannableStringBuilder parse(String markup, Html.ImageGetter images) {
-        return new SpannableStringBuilder(Html.fromHtml(markup, Html.FROM_HTML_MODE_COMPACT,
-                images, new TableRows()));
+    static String epubBody(EpubBook book, int index) throws IOException {
+        return epubBody(book.chapter(index));
     }
 
-    private static final class TableRows implements Html.TagHandler {
+    static String epubBody(String markup) {
+        return HIDDEN.matcher(HEAD.matcher(markup).replaceFirst("")).replaceAll("");
+    }
+
+    private static EpubSection parseEpub(String markup, Html.ImageGetter images, String fragment, boolean markParagraphs) {
+        String body = preservePreformattedLineBreaks(markup);
+        int marker = fragment == null || fragment.isEmpty() ? -1 : anchorPosition(body, fragment);
+        if (marker >= 0) {
+            body = body.substring(0, marker) + "<" + ANCHOR_TAG + "></" + ANCHOR_TAG + ">"
+                    + body.substring(marker);
+        }
+        if (markParagraphs) body = trackParagraphBreaks(body);
+        DocumentTags tags = new DocumentTags(marker >= 0, markParagraphs);
+        var text = Html.fromHtml(body, Html.FROM_HTML_MODE_LEGACY, images, tags);
+        return new EpubSection(new SpannableStringBuilder(text), tags.anchor);
+    }
+
+    private static String trackParagraphBreaks(String markup) {
+        Matcher tags = TAG.matcher(markup);
+        StringBuilder result = new StringBuilder(markup.length());
+        while (tags.find()) {
+            String name = tags.group(2);
+            if (name == null || !PARAGRAPH_TAGS.contains(name.toLowerCase(Locale.ROOT))) continue;
+            String block = "<" + BEFORE_PARAGRAPH + "></" + BEFORE_PARAGRAPH + ">"
+                    + tags.group() + "<" + AFTER_PARAGRAPH + "></" + AFTER_PARAGRAPH + ">";
+            tags.appendReplacement(result, Matcher.quoteReplacement(block));
+        }
+        return tags.appendTail(result).toString();
+    }
+
+    private static String preservePreformattedLineBreaks(String markup) {
+        if (!PRE_START.matcher(markup).find()) return markup;
+        // Html.fromHtml collapses newlines even inside pre elements.
+        Matcher tokens = TAG_OR_LINE_BREAK.matcher(markup);
+        StringBuilder result = new StringBuilder(markup.length());
+        boolean preformatted = false;
+        while (tokens.find()) {
+            if ("pre".equalsIgnoreCase(tokens.group(2))) {
+                preformatted = tokens.group(1).isEmpty() && markup.charAt(tokens.end() - 2) != '/';
+                String block = "<" + tokens.group(1) + "div" + markup.substring(tokens.end(2), tokens.end());
+                tokens.appendReplacement(result, Matcher.quoteReplacement(block));
+            } else if (preformatted && markup.charAt(tokens.start()) != '<') {
+                tokens.appendReplacement(result, "<br>");
+            }
+        }
+        return tokens.appendTail(result).toString();
+    }
+
+    private static int anchorPosition(String body, String fragment) {
+        Matcher tags = TAG.matcher(body);
+        Matcher attributes = ATTRIBUTE.matcher(body);
+        while (tags.find()) {
+            String tag = tags.group(2);
+            if (tag == null || !tags.group(1).isEmpty()) continue;
+            if (anchorNames(tags, attributes).contains(fragment)) {
+                return body.charAt(tags.end() - 2) == '/' || VOID_TAGS.contains(tag) ? tags.start() : tags.end();
+            }
+        }
+        return -1;
+    }
+
+    static List<String> anchorNames(Matcher tag, Matcher attributes) {
+        List<String> names = null;
+        attributes.region(tag.end(2), tag.end() - 1);
+        while (attributes.find()) {
+            String name = attributes.group(1);
+            if (!name.equals("id") && !name.equals("xml:id") && !(tag.group(2).equalsIgnoreCase("a") && name.equals("name"))) {
+                continue;
+            }
+            String value = attributes.group(2);
+            if (value == null) value = attributes.group(3);
+            if (value == null) value = attributes.group(4);
+            if (value == null || value.isEmpty()) continue;
+            if (value.contains("&")) value = Html.fromHtml(value, Html.FROM_HTML_MODE_COMPACT).toString();
+            if (names == null) names = new ArrayList<>();
+            names.add(value);
+        }
+        return names == null ? List.of() : names;
+    }
+
+    private static final class DocumentTags implements Html.TagHandler {
+        private final boolean locateAnchor;
+        private final boolean markParagraphs;
         private boolean hasCell;
+        private int anchor = -1;
+        private int beforeParagraph = -1;
+
+        DocumentTags(boolean locateAnchor, boolean markParagraphs) {
+            this.locateAnchor = locateAnchor;
+            this.markParagraphs = markParagraphs;
+        }
 
         @Override public void handleTag(boolean opening, String tag, Editable text, org.xml.sax.XMLReader reader) {
-            if (tag.equals("tr")) {
+            if (locateAnchor && opening && anchor == -1 && tag.equals(ANCHOR_TAG)) {
+                anchor = text.length();
+            } else if (markParagraphs && opening && tag.equals(BEFORE_PARAGRAPH)) {
+                beforeParagraph = text.length();
+            } else if (markParagraphs && opening && tag.equals(AFTER_PARAGRAPH)) {
+                if (beforeParagraph >= 0 && text.length() > beforeParagraph) {
+                    ReadingStyle.markParagraphEnd(text, text.length());
+                }
+                beforeParagraph = -1;
+            } else if (tag.equals("tr")) {
                 if (opening) hasCell = false;
                 else text.append('\n');
             } else if (opening && (tag.equals("td") || tag.equals("th"))) {
@@ -80,13 +208,16 @@ final class TextDocument {
         private final String base;
         private final Resources resources;
         private final int maxWidth;
-        private int remainingPixels = 8_000_000;
+        private final int maxHeight;
+        private int remainingPixels;
 
-        Illustrations(EpubBook book, String base, Resources resources, int maxWidth) {
+        Illustrations(EpubBook book, String base, Resources resources, int maxWidth, int maxHeight, int maxPixels) {
             this.book = book;
             this.base = base;
             this.resources = resources;
             this.maxWidth = Math.max(1, maxWidth);
+            this.maxHeight = maxHeight;
+            remainingPixels = maxPixels;
         }
 
         @Override public Drawable getDrawable(String source) {
@@ -99,7 +230,7 @@ final class TextDocument {
                 if (image == null) return null;
                 remainingPixels -= image.getWidth() * image.getHeight();
                 BitmapDrawable drawable = new BitmapDrawable(resources, image);
-                float scale = Math.min(1f, maxWidth / (float) image.getWidth());
+                float scale = Math.min(1f, Math.min(maxWidth / (float) image.getWidth(), maxHeight / (float) image.getHeight()));
                 drawable.setBounds(0, 0, Math.max(1, Math.round(image.getWidth() * scale)),
                         Math.max(1, Math.round(image.getHeight() * scale)));
                 return drawable;
@@ -133,7 +264,7 @@ final class TextDocument {
                 height = box == null ? 1 : box.height();
             }
             if (width <= 0 || height <= 0 || !Float.isFinite(width) || !Float.isFinite(height)) return null;
-            float scale = Math.min(Math.min(maxWidth / width, MAX_IMAGE_EDGE / height),
+            float scale = Math.min(Math.min(maxWidth / width, maxHeight / height),
                     (float) Math.sqrt(remainingPixels / ((double) width * height)));
             int pixelsWide = Math.max(1, (int) (width * scale));
             int pixelsHigh = Math.max(1, (int) (height * scale));

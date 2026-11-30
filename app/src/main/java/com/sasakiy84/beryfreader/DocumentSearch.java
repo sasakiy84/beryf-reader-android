@@ -30,6 +30,7 @@ final class DocumentSearch {
     private int nextBook;
     private SearchSource source;
     private int nextSection;
+    private int sectionCount;
     private int section;
     private List<JapaneseSearch.Text> parts = List.of();
     private int block = -1;
@@ -89,10 +90,12 @@ final class DocumentSearch {
     }
 
     private boolean loadNextSection() {
-        if (source == null || source.unreadableEpub() || nextSection >= source.book.sections()) {
+        if (source == null || source.unreadableEpub() || nextSection >= sectionCount) {
             if (nextBook == books.size()) return false;
             source = new SearchSource(store, books.get(nextBook++));
             nextSection = includeTitles ? -1 : 0;
+            var first = indexed.get(new SearchIndex.Section(source.book.id(), 0));
+            sectionCount = source.sections(first == null ? null : first.revision());
         }
         section = nextSection++;
         block = -1;

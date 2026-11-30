@@ -6,6 +6,7 @@ import org.json.JSONException;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CancellationException;
 
 final class SearchIndexer {
@@ -18,9 +19,18 @@ final class SearchIndexer {
     }
 
     void refreshBook(DocumentStore.Book book) {
-        var source = new SearchSource(store, book);
-        var indexed = index.revisions(book.id());
-        for (int section = -1; section < book.sections(); section++) {
+        SearchSource source;
+        Map<Integer, String> indexed;
+        // An OCR job may still hold the title that was current when it started.
+        synchronized (this) {
+            var current = store.find(book.id());
+            if (current == null) return;
+            source = new SearchSource(store, current);
+            indexed = index.revisions(current.id());
+            refresh(source, -1, indexed.get(-1));
+        }
+        int sections = source.sections(indexed.get(0));
+        for (int section = 0; section < sections; section++) {
             refresh(source, section, indexed.get(section));
             if (source.unreadableEpub()) return;
         }
@@ -30,9 +40,21 @@ final class SearchIndexer {
         refresh(new SearchSource(store, book), section, null);
     }
 
+    synchronized void removeBook(String id) {
+        index.removeBook(id);
+    }
+
+    synchronized void removeMissingBooks() {
+        for (String id : index.bookIds()) {
+            if (Thread.currentThread().isInterrupted()) throw new CancellationException();
+            if (!store.contains(id)) index.removeBook(id);
+        }
+    }
+
     // The OCR and library jobs share a writer so an older layout cannot overwrite a newer one.
     private synchronized void refresh(SearchSource source, int section, String previous) {
         if (Thread.currentThread().isInterrupted()) throw new CancellationException();
+        if (!store.contains(source.book.id())) return;
         var file = source.file(section);
         if (file != null && !file.isFile()) {
             if (previous != null) index.remove(source.book.id(), section);

@@ -18,16 +18,26 @@ final class PdfText {
     record Block(List<PdfPages.Line> text, PdfPages.Line image) {}
 
     static List<Block> blocks(List<PdfPages.Line> lines) {
+        PdfCaptions.Layout captions = PdfCaptions.find(lines);
         List<Block> blocks = new ArrayList<>();
         List<PdfPages.Line> text = new ArrayList<>();
-        for (PdfPages.Line line : lines) {
-            if (line.kind().isImage()) {
+        for (int i = 0; i < lines.size(); i++) {
+            PdfPages.Line line = lines.get(i);
+            List<PdfPages.Line> labels = captions.crops().get(i);
+            if (line.kind().isImage() || labels != null) {
                 if (!text.isEmpty()) {
                     blocks.add(new Block(text, null));
                     text = new ArrayList<>();
                 }
-                blocks.add(new Block(List.of(), line));
-            } else if (isReadable(line)) {
+                if (labels == null) {
+                    blocks.add(new Block(List.of(), line));
+                } else {
+                    RectF crop = new RectF(line.box());
+                    for (PdfPages.Line label : labels) crop.union(label.box());
+                    blocks.add(new Block(labels, new PdfPages.Line(crop, "", line.vertical(), line.kind())));
+                }
+            } else if (line.kind() != OcrLine.Kind.CAPTION && isReadable(line)
+                    && !captions.duplicateText().contains(i)) {
                 text.add(line);
             }
         }
@@ -36,13 +46,21 @@ final class PdfText {
     }
 
     static CharSequence reflow(List<PdfPages.Line> lines, Consumer<RectF> showOriginal) {
+        return reflow(lines, showOriginal, false);
+    }
+
+    static CharSequence reflow(List<PdfPages.Line> lines, Consumer<RectF> showOriginal, boolean markParagraphs) {
         SpannableStringBuilder text = new SpannableStringBuilder();
         LineSpacing horizontal = spacing(lines, false);
         LineSpacing vertical = spacing(lines, true);
         PdfPages.Line previous = null;
         for (PdfPages.Line line : lines) {
             if (!isReadable(line)) continue;
-            if (previous != null) text.append(separator(previous, line, line.vertical() ? vertical : horizontal));
+            if (previous != null) {
+                String separator = separator(previous, line, line.vertical() ? vertical : horizontal);
+                text.append(separator);
+                if (markParagraphs && separator.equals("\n\n")) ReadingStyle.markParagraphEnd(text, text.length());
+            }
             int start = text.length();
             text.append(line.text().strip());
             if (line.kind() == OcrLine.Kind.HEADING) {

@@ -1,7 +1,9 @@
 package com.sasakiy84.beryfreader;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.util.AtomicFile;
+import android.util.Log;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -19,11 +21,14 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /** Stores originals and page indexes in app-private storage. */
 final class DocumentStore {
     static final long MAX_IMPORT_BYTES = 250L * 1024 * 1024;
     static final int MAX_MARKDOWN_BYTES = 8 * 1024 * 1024;
+    static final int MAX_TITLE_LENGTH = 240;
+    private static final Pattern BOOK_ID = Pattern.compile("[a-f0-9-]{36}");
 
     enum Format {
         PDF, EPUB, MD;
@@ -53,11 +58,7 @@ final class DocumentStore {
         root = new File(context.getFilesDir(), "library");
         File[] unfinished = root.listFiles(file -> file.isDirectory() && file.getName().matches("\\.[a-f0-9-]{36}"));
         if (unfinished != null) {
-            for (File folder : unfinished) {
-                new File(folder, "original").delete();
-                new File(folder, "book.json").delete();
-                folder.delete();
-            }
+            for (File folder : unfinished) discardStaging(folder);
         }
     }
 
@@ -75,14 +76,75 @@ final class DocumentStore {
     }
 
     Book find(String id) {
-        if (id == null || !id.matches("[a-f0-9-]{36}")) return null;
+        if (!validId(id)) return null;
         try {
-            JSONObject info = new JSONObject(readUtf8(new File(root, id + "/book.json")));
-            return new Book(id, info.getString("title"), Format.valueOf(info.getString("format")),
-                    info.getInt("sections"), info.getLong("added"));
+            return readBook(id, new JSONObject(readUtf8(metadata(id))));
         } catch (IOException | JSONException | IllegalArgumentException error) {
             return null;
         }
+    }
+
+    boolean contains(String id) {
+        return validId(id) && metadata(id).isFile();
+    }
+
+    synchronized Book rename(String id, String title) throws IOException {
+        if (!validId(id)) throw new IOException("Invalid document ID");
+        if (title.isBlank() || title.length() > MAX_TITLE_LENGTH) throw new IllegalArgumentException("Invalid title");
+        File file = metadata(id);
+        try {
+            var info = new JSONObject(readUtf8(file));
+            Book book = readBook(id, info);
+            if (book.title().equals(title)) return book;
+            writeAtomic(file, info.put("title", title).toString());
+            return new Book(id, title, book.format(), book.sections(), book.added());
+        } catch (JSONException | IllegalArgumentException error) {
+            throw new IOException("Could not update document metadata", error);
+        }
+    }
+
+    void remove(String id) throws IOException {
+        if (!validId(id)) throw new IOException("Invalid document ID");
+        File staging = new File(root, "." + id);
+        synchronized (this) {
+            File folder = new File(root, id);
+            if (!folder.exists()) return;
+            // Hide the document in one move so any cleanup interruption cannot leave a partial book.
+            Files.move(folder.toPath(), staging.toPath(), StandardCopyOption.ATOMIC_MOVE);
+        }
+        discardStaging(staging);
+    }
+
+    synchronized boolean savePdfPage(Book book, int section, Bitmap image, List<OcrLine> lines)
+            throws IOException, JSONException {
+        if (!contains(book.id())) return false;
+        PdfPages.save(pdfIndex(book, section), image, lines);
+        return true;
+    }
+
+    synchronized void markOcrFailed(Book book) throws IOException {
+        if (contains(book.id())) writeAtomic(indexError(book), "failed");
+    }
+
+    private File metadata(String id) {
+        return new File(root, id + "/book.json");
+    }
+
+    private static boolean validId(String id) {
+        return id != null && BOOK_ID.matcher(id).matches();
+    }
+
+    private static void discardStaging(File staging) {
+        File[] files = staging.listFiles();
+        if (files != null) {
+            for (File file : files) file.delete();
+        }
+        if (!staging.delete() && staging.exists()) Log.w("BeryfReader", "Could not remove temporary document files");
+    }
+
+    private static Book readBook(String id, JSONObject info) throws JSONException {
+        return new Book(id, info.getString("title"), Format.valueOf(info.getString("format")),
+                info.getInt("sections"), info.getLong("added"));
     }
 
     File original(Book book) {
@@ -121,7 +183,7 @@ final class DocumentStore {
             String title = filename.substring(0, filename.lastIndexOf('.'))
                     .replaceAll("[\\p{Cc}\\p{Cf}]", " ").strip();
             if (title.isEmpty()) title = format.label();
-            title = title.substring(0, Math.min(title.length(), 240));
+            title = title.substring(0, Math.min(title.length(), MAX_TITLE_LENGTH));
             int sections = switch (format) {
                 case PDF -> PdfPages.pageCount(original);
                 case EPUB -> EpubBook.open(original).chapters().size();
@@ -140,9 +202,7 @@ final class DocumentStore {
         } catch (JSONException error) {
             throw new IOException("書類の情報を保存できませんでした。", error);
         } finally {
-            original.delete();
-            infoFile.delete();
-            staging.delete();
+            discardStaging(staging);
         }
     }
 

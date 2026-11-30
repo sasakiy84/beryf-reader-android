@@ -35,7 +35,6 @@ final class OriginalPageView extends View {
     OriginalPageView(Context context, String description) {
         super(context);
         this.description = description;
-        setBackgroundResource(R.color.beryf_original_backdrop);
         markerFill = context.getColor(R.color.beryf_target_fill);
         markerStroke = context.getColor(R.color.beryf_target_stroke);
         marker.setStrokeWidth(ReaderUi.dp(context, 2));

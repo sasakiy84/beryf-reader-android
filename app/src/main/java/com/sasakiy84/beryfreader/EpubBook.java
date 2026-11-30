@@ -21,7 +21,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /** Resolves the container and spine without extracting an EPUB archive onto the filesystem. */
-record EpubBook(File file, List<String> chapters) {
+record EpubBook(File file, List<String> chapters, String navigation, String ncx) {
     private static final int MAX_XML = 2 * 1024 * 1024;
     private static final int MAX_CHAPTER = 8 * 1024 * 1024;
     private static final int MAX_RESOURCE = 20 * 1024 * 1024;
@@ -40,7 +40,10 @@ record EpubBook(File file, List<String> chapters) {
 
             XmlPullParser packageXml = xml(readEntry(archive, packagePath, MAX_XML));
             Map<String, String> manifest = new HashMap<>();
+            Map<String, String> ncxItems = new HashMap<>();
             List<String> spine = new ArrayList<>();
+            String navigation = null;
+            String ncxId = null;
             for (int event = packageXml.next(); event != XmlPullParser.END_DOCUMENT; event = packageXml.next()) {
                 if (event != XmlPullParser.START_TAG) continue;
                 if (packageXml.getName().equals("item")) {
@@ -49,7 +52,14 @@ record EpubBook(File file, List<String> chapters) {
                     String path = resolve(packagePath, packageXml.getAttributeValue(null, "href"));
                     if (id != null && path != null && ("application/xhtml+xml".equals(type) || "text/html".equals(type))) {
                         manifest.put(id, path);
+                        if (EpubContents.hasToken(packageXml.getAttributeValue(null, "properties"), "nav")) {
+                            navigation = path;
+                        }
+                    } else if (id != null && path != null && "application/x-dtbncx+xml".equals(type)) {
+                        ncxItems.put(id, path);
                     }
+                } else if (packageXml.getName().equals("spine")) {
+                    ncxId = packageXml.getAttributeValue(null, "toc");
                 } else if (packageXml.getName().equals("itemref")
                         && !"no".equals(packageXml.getAttributeValue(null, "linear"))) {
                     spine.add(packageXml.getAttributeValue(null, "idref"));
@@ -61,17 +71,38 @@ record EpubBook(File file, List<String> chapters) {
                 if (path != null && archive.getEntry(path) != null) chapters.add(path);
             }
             if (chapters.isEmpty()) throw new IOException("EPUB に読める章がありません。");
-            return new EpubBook(file, List.copyOf(chapters));
+            String ncx = ncxItems.get(ncxId);
+            return new EpubBook(file, List.copyOf(chapters), navigation, ncx);
         } catch (XmlPullParserException error) {
             throw new IOException("EPUB の構成を読み込めませんでした。", error);
         }
     }
 
-    String chapter(int index) throws IOException {
-        byte[] bytes;
+    List<ContentsEntry> contents() throws IOException {
+        if (navigation == null && ncx == null) return List.of();
         try (ZipFile archive = new ZipFile(file)) {
-            bytes = readEntry(archive, chapters.get(index), MAX_CHAPTER);
+            List<ContentsEntry> entries = readContents(archive, navigation, true);
+            return entries.isEmpty() ? readContents(archive, ncx, false) : entries;
         }
+    }
+
+    private List<ContentsEntry> readContents(ZipFile archive, String path, boolean nav) {
+        if (path == null) return List.of();
+        try {
+            return EpubContents.read(xml(readEntry(archive, path, MAX_XML)), path, nav, chapters);
+        } catch (IOException | XmlPullParserException error) {
+            return List.of();
+        }
+    }
+
+    String chapter(int index) throws IOException {
+        try (ZipFile archive = new ZipFile(file)) {
+            return chapter(archive, index);
+        }
+    }
+
+    String chapter(ZipFile archive, int index) throws IOException {
+        byte[] bytes = readEntry(archive, chapters.get(index), MAX_CHAPTER);
         if (bytes.length >= 2 && ((bytes[0] == (byte) 0xff && bytes[1] == (byte) 0xfe)
                 || (bytes[0] == (byte) 0xfe && bytes[1] == (byte) 0xff))) {
             return new String(bytes, StandardCharsets.UTF_16);

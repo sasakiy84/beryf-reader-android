@@ -79,7 +79,7 @@ final class OcrEngine implements AutoCloseable {
             Bitmap crop = Bitmap.createBitmap(page, box.left, box.top, box.width(), box.height());
             try {
                 String text = recognize(crop, detection);
-                if (!text.isBlank()) {
+                if (!text.isBlank() || detection.kind == OcrLine.Kind.CAPTION) {
                     lines.add(new OcrLine(box.left, box.top, box.right, box.bottom, text, detection.kind));
                 }
             } finally {
@@ -108,6 +108,7 @@ final class OcrEngine implements AutoCloseable {
         resized.recycle();
         List<Detection> candidates = new ArrayList<>();
         List<Rect> excluded = new ArrayList<>();
+        List<Rect> imageRegions = new ArrayList<>();
         try (OnnxTensor tensor = OnnxTensor.createTensor(environment, FloatBuffer.wrap(pixels), new long[]{1, 3, inputHeight, inputWidth});
              OnnxTensor dimensions = OnnxTensor.createTensor(environment, new long[][]{{inputHeight, inputWidth}});
              OrtSession.Result result = detector.run(Map.of(inputNames.get(0), tensor, inputNames.get(1), dimensions))) {
@@ -139,12 +140,12 @@ final class OcrEngine implements AutoCloseable {
                     excluded.add(box);
                     continue;
                 }
-                if (kind.isImage()) excluded.add(box);
+                if (kind.isImage()) imageRegions.add(box);
                 candidates.add(new Detection(box, confidence, counts == null ? 1 : (int) counts[i], kind));
             }
         }
-        candidates.removeIf(line -> !line.kind.isImage() && excluded.stream().anyMatch(region ->
-                overlapArea(line.box, region) >= line.box.width() * (float) line.box.height() * 0.65f));
+        candidates.removeIf(line -> !line.kind.isImage() && (mostlyCovered(line.box, excluded)
+                || (line.kind != OcrLine.Kind.CAPTION && mostlyCovered(line.box, imageRegions))));
         candidates.sort(Comparator.comparingDouble(Detection::confidence).reversed());
         List<Detection> kept = new ArrayList<>();
         for (Detection candidate : candidates) {
@@ -164,6 +165,11 @@ final class OcrEngine implements AutoCloseable {
     private static float overlapArea(Rect first, Rect second) {
         return Math.max(0, Math.min(first.right, second.right) - Math.max(first.left, second.left))
                 * (float) Math.max(0, Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top));
+    }
+
+    private static boolean mostlyCovered(Rect box, List<Rect> regions) {
+        float limit = box.width() * (float) box.height() * 0.65f;
+        return regions.stream().anyMatch(region -> overlapArea(box, region) >= limit);
     }
 
     private static long[] longValues(OnnxValue value) {

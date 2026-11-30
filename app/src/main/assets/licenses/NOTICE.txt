@@ -14,3 +14,9 @@ https://github.com/commonmark/commonmark-java
 
 AndroidSVG — Paul LeBeau、Apache 2.0
 https://github.com/BigBadaboom/androidsvg
+
+PDFBox-Android — Apache 2.0
+https://github.com/TomRoush/PdfBox-Android
+
+Bouncy Castle — MIT
+https://www.bouncycastle.org/

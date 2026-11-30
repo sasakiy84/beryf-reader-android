@@ -96,8 +96,10 @@ public final class DocumentJobService extends JobService {
             if (bookId != null) {
                 DocumentStore.Book book = app.books.find(bookId);
                 if (book != null) processBook(book, extras.getBoolean(RETRY));
+                else if (params.getJobId() == SEARCH && !app.books.contains(bookId)) app.searchIndexer.removeBook(bookId);
                 return;
             }
+            if (params.getJobId() == SEARCH) app.searchIndexer.removeMissingBooks();
             for (DocumentStore.Book book : app.books.list()) {
                 if (Thread.currentThread().isInterrupted()) throw new CancellationException();
                 processBook(book, false);

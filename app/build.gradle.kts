@@ -2,7 +2,7 @@ plugins {
     id("com.android.application")
 }
 
-val releaseVersion = providers.gradleProperty("releaseVersion").orElse("0.1.6").get()
+val releaseVersion = providers.gradleProperty("releaseVersion").orElse("0.1.7").get()
 require(Regex("(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})").matches(releaseVersion)) {
     "releaseVersion must be X.Y.Z with each component between 0 and 999 and no leading zeroes."
 }
@@ -38,4 +38,5 @@ dependencies {
     implementation("org.commonmark:commonmark:0.33.0")
     implementation("org.commonmark:commonmark-ext-gfm-tables:0.33.0")
     implementation("com.caverock:androidsvg-aar:1.4")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 }

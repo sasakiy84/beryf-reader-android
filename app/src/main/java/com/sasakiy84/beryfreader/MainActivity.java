@@ -6,22 +6,25 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.database.Cursor;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.net.Uri;
 import android.os.Bundle;
-import android.provider.OpenableColumns;
-import android.text.TextUtils;
+import android.text.InputFilter;
+import android.text.SpannableStringBuilder;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -33,15 +36,13 @@ import android.widget.Toast;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 
 public final class MainActivity extends Activity {
     private static final int PICK_FILES = 1;
-    private static final int DEFAULT_TEXT_SIZE = 20;
     private enum Tab { LIBRARY, IMPORT, SETTINGS }
 
     private ReaderApp app;
@@ -49,13 +50,22 @@ public final class MainActivity extends Activity {
     private FrameLayout windowContent;
     private Tab tab = Tab.LIBRARY;
     private ReadingScreen reader;
-    private final Map<String, TextView> shelfStatus = new HashMap<>();
-    private boolean importing;
-    private String importMessage = "";
+    private LibraryGrid libraryGrid;
     private String libraryQuery = "";
+    private TextView chooseImport;
+    private TextView fileImportStatus;
     private LinearLayout importNetworkControls;
-    private final ReaderApp.Listener listener = this::bookChanged;
+    private final ReaderApp.Listener listener = new ReaderApp.Listener() {
+        @Override public void bookChanged(DocumentStore.Book book) {
+            MainActivity.this.bookChanged(book);
+        }
+
+        @Override public void bookRemoved(String id) {
+            MainActivity.this.bookRemoved(id);
+        }
+    };
     private final Runnable lanListener = this::refreshNetworkControls;
+    private final Runnable importListener = this::fileImportChanged;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -71,7 +81,7 @@ public final class MainActivity extends Activity {
             boolean hasNavigationButtons = navigation.left > 0 || navigation.right > 0 || navigation.bottom > 0;
             if (hasNavigationButtons) {
                 view.setBackground(new LayerDrawable(new Drawable[] {
-                        new ColorDrawable(getColor(GREEN)),
+                        new ColorDrawable(getColor(INK)),
                         new InsetDrawable(new ColorDrawable(getColor(PAPER)),
                                 navigation.left, 0, navigation.right, navigation.bottom)
                 }));
@@ -93,6 +103,10 @@ public final class MainActivity extends Activity {
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         app.addListener(listener);
 
+        if (state == null && receiveShare(getIntent())) {
+            showHome();
+            return;
+        }
         if (state != null) {
             tab = Tab.valueOf(state.getString("tab", Tab.LIBRARY.name()));
             DocumentStore.Book restored = app.books.find(state.getString("book"));
@@ -104,15 +118,25 @@ public final class MainActivity extends Activity {
         showHome();
     }
 
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (receiveShare(intent)) showHome();
+    }
+
     @Override protected void onStart() {
         super.onStart();
         app.addLanListener(lanListener);
-        if (tab == Tab.IMPORT && reader == null) refreshNetworkControls();
+        app.documentImports.addListener(importListener);
+        if (tab == Tab.IMPORT && reader == null) {
+            refreshNetworkControls();
+            refreshFileImportControls();
+        }
     }
 
     @Override protected void onStop() {
         if (reader != null) reader.savePosition();
         app.removeLanListener(lanListener);
+        app.documentImports.removeListener(importListener);
         super.onStop();
     }
 
@@ -136,7 +160,9 @@ public final class MainActivity extends Activity {
             reader.dispose();
             reader = null;
         }
-        shelfStatus.clear();
+        libraryGrid = null;
+        chooseImport = null;
+        fileImportStatus = null;
         LinearLayout root = column(this);
         TextView heading = label(this, switch (tab) {
             case LIBRARY -> getString(R.string.app_name);
@@ -163,21 +189,11 @@ public final class MainActivity extends Activity {
         }
         root.addView(header);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setClipToPadding(false);
-        LinearLayout contents = column(this);
-        contents.setPadding(dp(this, 18), dp(this, 7), dp(this, 18), dp(this, 18));
-        switch (tab) {
-            case LIBRARY -> buildLibrary(contents);
-            case IMPORT -> buildImport(contents);
-            case SETTINGS -> buildSettings(contents);
-        }
-        scroll.addView(contents);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(homeContents(), new LinearLayout.LayoutParams(-1, 0, 1));
 
+        root.addView(divider(this));
         LinearLayout navigation = new LinearLayout(this);
-        navigation.setPadding(dp(this, 12), dp(this, 5), dp(this, 12), dp(this, 8));
+        navigation.setPadding(dp(this, 12), 0, dp(this, 12), dp(this, 7));
         addTab(navigation, "一覧", Tab.LIBRARY);
         addTab(navigation, "インポート", Tab.IMPORT);
         addTab(navigation, "設定", Tab.SETTINGS);
@@ -185,13 +201,44 @@ public final class MainActivity extends Activity {
         replaceContent(root);
     }
 
+    private View homeContents() {
+        if (tab == Tab.LIBRARY) {
+            List<DocumentStore.Book> books = app.books.list();
+            if (!books.isEmpty()) {
+                libraryGrid = new LibraryGrid(this, app, books, this::openBook, this::editBook);
+                return libraryGrid;
+            }
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        LinearLayout contents = column(this);
+        contents.setPadding(dp(this, 22), 0, dp(this, 22), dp(this, 18));
+        switch (tab) {
+            case LIBRARY -> buildEmptyLibrary(contents);
+            case IMPORT -> buildImport(contents);
+            case SETTINGS -> buildSettings(contents);
+        }
+        scroll.addView(contents);
+        return scroll;
+    }
+
     private void addTab(LinearLayout navigation, String title, Tab destination) {
-        TextView control = button(this, title, tab == destination, () -> selectTab(destination));
-        if (tab != destination) clickable(control, PAPER, 0, 12);
-        control.setSelected(tab == destination);
-        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(0, -2, 1);
-        layout.setMargins(dp(this, 3), 0, dp(this, 3), 0);
-        navigation.addView(control, layout);
+        boolean selected = tab == destination;
+        LinearLayout item = column(this);
+        TextView control = button(this, title, false, () -> selectTab(destination));
+        clickable(control, android.R.color.transparent);
+        control.setTextColor(getColor(selected ? INK : MUTED));
+        control.setSelected(selected);
+        item.addView(control, new LinearLayout.LayoutParams(-1, -2));
+        if (selected) {
+            View indicator = new View(this);
+            indicator.setBackgroundResource(INK);
+            LinearLayout.LayoutParams indicatorLayout = new LinearLayout.LayoutParams(dp(this, 32), dp(this, 2));
+            indicatorLayout.gravity = Gravity.CENTER_HORIZONTAL;
+            item.addView(indicator, indicatorLayout);
+        }
+        navigation.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
     }
 
     private void selectTab(Tab destination) {
@@ -207,77 +254,145 @@ public final class MainActivity extends Activity {
         windowContent.requestApplyInsets();
     }
 
-    private void buildLibrary(LinearLayout contents) {
-        List<DocumentStore.Book> books = app.books.list();
-        if (books.isEmpty()) {
-            LinearLayout empty = card();
-            empty.addView(label(this, "本棚は空です", 20, INK));
-            gap(empty, 8);
-            empty.addView(text(this, "PDF・EPUB・Markdown を追加できます。", 15, MUTED));
-            gap(empty, 18);
-            empty.addView(button(this, "インポートへ", true, () -> selectTab(Tab.IMPORT)));
-            contents.addView(empty);
+    private void buildEmptyLibrary(LinearLayout contents) {
+        LinearLayout empty = section();
+        empty.addView(label(this, "本棚は空です", 20, INK));
+        gap(empty, 8);
+        empty.addView(text(this, "PDF・EPUB・Markdown を追加できます。", 15, MUTED));
+        gap(empty, 18);
+        empty.addView(button(this, "インポートへ", true, () -> selectTab(Tab.IMPORT)));
+        contents.addView(empty);
+    }
+
+    private void editBook(String bookId) {
+        DocumentStore.Book book = app.books.find(bookId);
+        if (book == null) return;
+        LinearLayout panel = column(this);
+        panel.setPadding(dp(this, 24), dp(this, 8), dp(this, 24), 0);
+        EditText input = new EditText(this);
+        input.setSingleLine();
+        input.setHint("タイトル");
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(DocumentStore.MAX_TITLE_LENGTH)});
+        input.setText(book.title());
+        input.setSelectAllOnFocus(true);
+        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        panel.addView(input);
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("資料を編集").setView(panel)
+                .setNeutralButton("削除", null)
+                .setNegativeButton("キャンセル", null).setPositiveButton("保存", null).create();
+        input.requestFocus();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        dialog.show();
+        var save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        var cancel = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+        var delete = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+        delete.setOnClickListener(view -> confirmRemoval(bookId, dialog));
+        Runnable saveTitle = () -> {
+            if (!save.isEnabled()) return;
+            String title = input.getText().toString().replaceAll("\\p{Cc}", " ").strip();
+            if (title.isEmpty()) {
+                input.setError("タイトルを入力してください。");
+                return;
+            }
+            if (book.title().equals(title)) {
+                dialog.dismiss();
+                return;
+            }
+            save.setEnabled(false);
+            cancel.setEnabled(false);
+            delete.setEnabled(false);
+            dialog.setCancelable(false);
+            app.files.execute(() -> {
+                try {
+                    app.renameBook(bookId, title);
+                    runOnUiThread(() -> {
+                        if (!isDestroyed()) dialog.dismiss();
+                    });
+                } catch (IOException error) {
+                    Log.e("BeryfReader", "Could not save document title", error);
+                    runOnUiThread(() -> {
+                        if (isDestroyed()) return;
+                        input.setError("タイトルを保存できませんでした。");
+                        save.setEnabled(true);
+                        cancel.setEnabled(true);
+                        delete.setEnabled(true);
+                        dialog.setCancelable(true);
+                    });
+                }
+            });
+        };
+        save.setOnClickListener(view -> saveTitle.run());
+        input.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_DONE) return false;
+            saveTitle.run();
+            return true;
+        });
+    }
+
+    private void confirmRemoval(String id, AlertDialog editor) {
+        DocumentStore.Book book = app.books.find(id);
+        if (book == null) {
+            editor.dismiss();
             return;
         }
-
-        for (DocumentStore.Book book : books) {
-            LinearLayout row = card();
-            clickable(row, CARD, STROKE, 16);
-            TextView title = label(this, book.title(), 18, INK);
-            title.setMaxLines(2);
-            title.setEllipsize(TextUtils.TruncateAt.END);
-            row.addView(title);
-            gap(row, 5);
-            TextView details = text(this, bookSummary(book), 13, MUTED);
-            row.addView(details);
-            row.setFocusable(true);
-            row.setOnClickListener(view -> openBook(book));
-            shelfStatus.put(book.id(), details);
-            contents.addView(row);
-            gap(contents, 10);
-        }
+        AlertDialog confirmation = new AlertDialog.Builder(this).setTitle("資料を削除しますか？")
+                .setMessage(book.title())
+                .setNegativeButton("キャンセル", null).setPositiveButton("削除", null).create();
+        confirmation.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        confirmation.show();
+        var delete = confirmation.getButton(AlertDialog.BUTTON_POSITIVE);
+        var cancel = confirmation.getButton(AlertDialog.BUTTON_NEGATIVE);
+        delete.setOnClickListener(view -> {
+            delete.setEnabled(false);
+            cancel.setEnabled(false);
+            confirmation.setCancelable(false);
+            app.files.execute(() -> {
+                try {
+                    app.removeBook(id);
+                    runOnUiThread(() -> {
+                        if (isDestroyed()) return;
+                        editor.dismiss();
+                        confirmation.dismiss();
+                    });
+                } catch (IOException error) {
+                    Log.e("BeryfReader", "Could not delete a document", error);
+                    runOnUiThread(() -> {
+                        if (isDestroyed()) return;
+                        Toast.makeText(this, "資料を削除できませんでした。", Toast.LENGTH_SHORT).show();
+                        delete.setEnabled(true);
+                        cancel.setEnabled(true);
+                        confirmation.setCancelable(true);
+                    });
+                }
+            });
+        });
     }
 
-    private String bookSummary(DocumentStore.Book book) {
-        return switch (book.format()) {
-            case MD -> "Markdown";
-            case EPUB -> "EPUB  ·  " + book.sections() + " 章";
-            case PDF -> {
-                int finished = app.completedPages(book);
-                if (finished == book.sections()) yield "PDF  ·  " + book.sections() + " ページ";
-                String stage = app.books.indexError(book).isFile() ? "OCR 失敗" : "認識済み";
-                yield "PDF  ·  " + stage + " " + finished + " / " + book.sections() + " ページ";
-            }
-        };
-    }
-
-    private LinearLayout card() {
+    private LinearLayout section() {
         LinearLayout box = column(this);
-        box.setPadding(dp(this, 16), dp(this, 16), dp(this, 16), dp(this, 16));
-        box.setBackground(surface(this, CARD, STROKE, 16));
+        box.setPadding(0, dp(this, 16), 0, dp(this, 16));
         return box;
     }
 
     private void buildImport(LinearLayout contents) {
-        LinearLayout device = card();
+        LinearLayout device = section();
         device.addView(label(this, "端末のファイル", 19, INK));
         gap(device, 6);
         device.addView(text(this, "PDF・EPUB・Markdown", 14, MUTED));
         gap(device, 14);
-        TextView choose = button(this, "ファイルを選ぶ", true, this::pickFiles);
-        choose.setEnabled(!importing);
-        choose.setAlpha(importing ? 0.55f : 1f);
-        device.addView(choose);
-        TextView importStatus = text(this, importMessage, 14, MUTED);
-        importStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        if (!importMessage.isEmpty()) {
-            importStatus.setPadding(0, dp(this, 10), 0, 0);
-            device.addView(importStatus);
-        }
+        chooseImport = button(this, "ファイルを選ぶ", true, this::pickFiles);
+        device.addView(chooseImport);
+        fileImportStatus = text(this, "", 14, MUTED);
+        fileImportStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        fileImportStatus.setPadding(0, dp(this, 10), 0, 0);
+        device.addView(fileImportStatus);
+        refreshFileImportControls();
         contents.addView(device);
 
-        gap(contents, 14);
-        LinearLayout network = card();
+        contents.addView(divider(this));
+        LinearLayout network = section();
         network.addView(label(this, "PC から取り込む", 19, INK));
         gap(network, 6);
         network.addView(text(this, "同じネットワークのブラウザから送信できます。", 14, MUTED));
@@ -333,8 +448,26 @@ public final class MainActivity extends Activity {
         if (app.lanStatus().isReceiving()) startService(LanUploadService.stopIntent(this));
     }
 
+    private void refreshFileImportControls() {
+        if (chooseImport == null) return;
+        DocumentImports.Status status = app.documentImports.status();
+        chooseImport.setEnabled(!status.running());
+        chooseImport.setAlpha(status.running() ? 0.55f : 1f);
+        fileImportStatus.setText(status.message());
+        fileImportStatus.setVisibility(status.message().isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private void fileImportChanged() {
+        if (tab == Tab.IMPORT && reader == null) {
+            refreshFileImportControls();
+            return;
+        }
+        DocumentImports.Status status = app.documentImports.status();
+        if (!status.running()) Toast.makeText(this, status.message(), Toast.LENGTH_SHORT).show();
+    }
+
     private void pickFiles() {
-        if (importing) return;
+        if (app.documentImports.status().running()) return;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
@@ -344,109 +477,108 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != PICK_FILES || result != RESULT_OK || data == null || importing) return;
-        List<Uri> documents = new ArrayList<>();
-        ClipData batch = data.getClipData();
-        if (batch != null) {
-            for (int i = 0; i < batch.getItemCount(); i++) {
-                Uri uri = batch.getItemAt(i).getUri();
-                if (uri != null) documents.add(uri);
-            }
-        } else if (data.getData() != null) {
-            documents.add(data.getData());
-        }
-        if (documents.isEmpty()) return;
-
-        importing = true;
-        importMessage = "取り込み中…";
-        if (tab == Tab.IMPORT) showHome();
-        app.files.execute(() -> importDocuments(documents));
+        if (request != PICK_FILES || result != RESULT_OK || data == null) return;
+        var documents = new LinkedHashSet<Uri>();
+        addClipUris(data.getClipData(), documents);
+        if (documents.isEmpty()) addDocumentUri(data.getData(), documents);
+        app.documentImports.enqueue(List.copyOf(documents), data.getType());
     }
 
-    private void importDocuments(List<Uri> documents) {
-        List<String> failures = new ArrayList<>();
-        int imported = 0;
-        for (Uri uri : documents) {
-            String name = "選択したファイル";
-            try {
-                name = displayName(uri);
-                try (InputStream input = getContentResolver().openInputStream(uri)) {
-                    if (input == null) throw new IOException("ファイルを開けませんでした。");
-                    app.imported(app.books.add(name, input));
-                    imported++;
+    private boolean receiveShare(Intent intent) {
+        boolean multiple = Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction());
+        if (!multiple && !Intent.ACTION_SEND.equals(intent.getAction())) return false;
+        tab = Tab.IMPORT;
+        var documents = new LinkedHashSet<Uri>();
+        try {
+            if (multiple) {
+                List<Uri> streams = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri.class);
+                if (streams != null) {
+                    for (Uri uri : streams) addDocumentUri(uri, documents);
                 }
-            } catch (IOException | RuntimeException error) {
-                Log.e("BeryfReader", "Could not import a document", error);
-                failures.add(name);
+            } else {
+                addDocumentUri(intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class), documents);
             }
+        } catch (RuntimeException error) {
+            Log.w("BeryfReader", "Could not read shared attachment data", error);
         }
-        String status = imported + " 件取り込みました。";
-        if (!failures.isEmpty()) {
-            status += "\n取り込めなかったファイル  " + String.join("、", failures);
+        addClipUris(intent.getClipData(), documents);
+        if (documents.isEmpty()) addDocumentUri(intent.getData(), documents);
+        if (documents.isEmpty()) {
+            Toast.makeText(this, "共有されたファイルが見つかりませんでした。", Toast.LENGTH_SHORT).show();
+        } else {
+            app.documentImports.enqueue(List.copyOf(documents), intent.getType());
         }
-        String summary = status;
-        runOnUiThread(() -> {
-            if (isDestroyed()) return;
-            importing = false;
-            importMessage = summary;
-            if (tab == Tab.IMPORT && reader == null) showHome();
-            else Toast.makeText(this, summary, Toast.LENGTH_SHORT).show();
-        });
+        return true;
     }
 
-    private String displayName(Uri uri) throws IOException {
-        try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME},
-                null, null, null)) {
-            if (cursor != null && cursor.moveToFirst()) {
-                String name = cursor.getString(0);
-                if (name != null && !name.isBlank()) return name;
-            }
+    private static void addClipUris(ClipData clip, Set<Uri> documents) {
+        if (clip == null) return;
+        for (int i = 0; i < clip.getItemCount(); i++) {
+            addDocumentUri(clip.getItemAt(i).getUri(), documents);
         }
-        String suffix = switch (String.valueOf(getContentResolver().getType(uri))) {
-            case "application/pdf" -> ".pdf";
-            case "application/epub+zip" -> ".epub";
-            case "text/markdown" -> ".md";
-            default -> throw new IOException("ファイル名が見つかりません。");
-        };
-        return "取り込んだ書類" + suffix;
+    }
+
+    private static void addDocumentUri(Uri uri, Set<Uri> documents) {
+        if (uri != null && ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
+            documents.add(uri);
+        }
     }
 
     private void buildSettings(LinearLayout contents) {
-        LinearLayout reading = card();
-        TextView font = label(this, fontLabel(textSize()), 19, INK);
-        reading.addView(font);
+        LinearLayout reading = section();
+        ReadingStyle initial = ReadingStyle.read(preferences);
+        TextView sample = new TextView(this);
+        sample.setTextColor(getColor(INK));
+        var preview = new SpannableStringBuilder("雨がやんだ。\n窓を開ける。\n\n");
+        ReadingStyle.markParagraphEnd(preview, preview.length());
+        preview.append("冷たい風が入ってきた。");
+        Runnable showPreview = () -> ReadingStyle.read(preferences).display(sample, preview, false);
+
+        addReadingSlider(reading, "本文の文字サイズ", ReadingStyle.TEXT_SIZE, initial.textSize(),
+                ReadingStyle.MIN_TEXT_SIZE, ReadingStyle.MAX_TEXT_SIZE, "sp", showPreview);
+        gap(reading, 10);
+        addReadingSlider(reading, "行間", ReadingStyle.LINE_GAP, initial.lineGap(),
+                ReadingStyle.STANDARD, ReadingStyle.MAX_LINE_GAP, "dp", showPreview);
+        gap(reading, 10);
+        addReadingSlider(reading, "段落間の余白", ReadingStyle.PARAGRAPH_GAP, initial.paragraphGap(),
+                ReadingStyle.STANDARD, ReadingStyle.MAX_PARAGRAPH_GAP, "dp", showPreview);
+        gap(reading, 12);
+        reading.addView(sample);
+        showPreview.run();
+        contents.addView(reading);
+        contents.addView(divider(this));
+        gap(contents, 14);
+        contents.addView(button(this, "ライセンス", false, this::showLicenses));
+    }
+
+    private void addReadingSlider(LinearLayout reading, String title, String key, int value, int min, int max,
+            String unit, Runnable showPreview) {
+        TextView label = label(this, settingLabel(title, value, unit), 17, INK);
+        reading.addView(label);
         gap(reading, 10);
         SeekBar seek = new SeekBar(this);
-        seek.setMin(14);
-        seek.setMax(32);
-        seek.setProgress(textSize());
-        seek.setContentDescription("本文の文字サイズ");
+        seek.setMin(min);
+        seek.setMax(max);
+        seek.setProgress(value);
+        seek.setContentDescription(title);
         reading.addView(seek);
-        gap(reading, 12);
-        TextView sample = text(this, "ページをめくるたび、新しい景色が広がる。", textSize(), INK);
-        reading.addView(sample);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar view, int size, boolean user) {
-                font.setText(fontLabel(size));
-                sample.setTextSize(size);
-                if (user) preferences.edit().putInt("textSize", size).apply();
+            @Override public void onProgressChanged(SeekBar view, int progress, boolean user) {
+                label.setText(settingLabel(title, progress, unit));
+                if (user) {
+                    preferences.edit().putInt(key, progress).apply();
+                    showPreview.run();
+                }
             }
 
             @Override public void onStartTrackingTouch(SeekBar view) {}
 
             @Override public void onStopTrackingTouch(SeekBar view) {}
         });
-        contents.addView(reading);
-        gap(contents, 14);
-        contents.addView(button(this, "ライセンス", false, this::showLicenses));
     }
 
-    private String fontLabel(int size) {
-        return "本文の文字サイズ  " + size;
-    }
-
-    private int textSize() {
-        return preferences.getInt("textSize", DEFAULT_TEXT_SIZE);
+    private static String settingLabel(String title, int value, String unit) {
+        return title + "  " + (value == ReadingStyle.STANDARD ? "標準" : value + " " + unit);
     }
 
     private void showLicenses() {
@@ -475,25 +607,30 @@ public final class MainActivity extends Activity {
     private void openBook(DocumentStore.Book book, DocumentSearch.Selection searchSelection) {
         stopLan();
         tab = Tab.LIBRARY;
-        reader = new ReadingScreen(this, app, preferences, book, textSize(), searchSelection, this::showHome);
+        libraryGrid = null;
+        reader = new ReadingScreen(this, app, preferences, book, searchSelection, this::showHome);
         replaceContent(reader.view());
     }
 
     private void searchLibrary() {
         SearchDialog.show(this, app, null, libraryQuery, selection -> {
             libraryQuery = selection.query();
-            openBook(selection.hit().book(), selection);
+            DocumentStore.Book book = app.books.find(selection.hit().book().id());
+            if (book != null) openBook(book, selection);
         });
     }
 
     private void bookChanged(DocumentStore.Book book) {
         if (reader != null) {
             reader.changed(book);
-        } else if (tab == Tab.LIBRARY) {
-            TextView status = shelfStatus.get(book.id());
-            if (status == null) showHome();
-            else status.setText(bookSummary(book));
+        } else if (tab == Tab.LIBRARY && (libraryGrid == null || !libraryGrid.updateBook(book))) {
+            showHome();
         }
+    }
+
+    private void bookRemoved(String id) {
+        if (reader != null && !reader.bookId().equals(id)) return;
+        if (tab == Tab.LIBRARY) showHome();
     }
 
     private void back() {

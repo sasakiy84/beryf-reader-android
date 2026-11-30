@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -83,6 +84,29 @@ final class SearchIndex extends SQLiteOpenHelper {
         database.beginTransaction();
         try {
             delete(database, bookId, section);
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+        }
+    }
+
+    List<String> bookIds() {
+        if (!databaseFile.isFile()) return List.of();
+        var ids = new ArrayList<String>();
+        try (var rows = getReadableDatabase().rawQuery("SELECT DISTINCT book_id FROM search_sections", null)) {
+            while (rows.moveToNext()) ids.add(rows.getString(0));
+        }
+        return ids;
+    }
+
+    void removeBook(String bookId) {
+        if (!databaseFile.isFile()) return;
+        SQLiteDatabase database = getWritableDatabase();
+        String[] args = {bookId};
+        database.beginTransaction();
+        try {
+            database.execSQL("DELETE FROM search_grams WHERE docid IN (SELECT id FROM search_sections WHERE book_id = ?)", args);
+            database.delete("search_sections", "book_id = ?", args);
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();

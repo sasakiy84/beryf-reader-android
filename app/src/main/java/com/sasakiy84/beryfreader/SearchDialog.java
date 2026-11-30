@@ -64,7 +64,7 @@ final class SearchDialog {
         input.setHint("検索語句");
         input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         input.setPadding(dp(context, 12), 0, dp(context, 12), 0);
-        input.setBackground(surface(context, CARD, STROKE, 10));
+        input.setBackground(surface(context, SURFACE, STROKE));
         input.setOnEditorActionListener((view, action, event) -> {
             if (action != EditorInfo.IME_ACTION_SEARCH) return false;
             submit();
@@ -201,8 +201,7 @@ final class SearchDialog {
             preview.setEllipsize(TextUtils.TruncateAt.END);
             row.addView(preview);
             if (hit.section() >= 0 && hit.book().format() != DocumentStore.Format.MD) {
-                String unit = hit.book().format() == DocumentStore.Format.PDF ? " ページ" : " 章";
-                row.addView(text(context, (hit.section() + 1) + unit, 13, MUTED));
+                row.addView(text(context, (hit.section() + 1) + " ページ", 13, MUTED));
             }
             return row;
         }

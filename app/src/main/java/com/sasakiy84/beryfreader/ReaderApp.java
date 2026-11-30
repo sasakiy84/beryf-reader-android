@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class ReaderApp extends Application {
     interface Listener {
         void bookChanged(DocumentStore.Book book);
+        void bookRemoved(String id);
     }
 
     record LanStatus(boolean starting, String url, String message) {
@@ -40,12 +41,16 @@ public final class ReaderApp extends Application {
     private final Set<Runnable> lanListeners = new HashSet<>();
     private LanStatus lanStatus = LanStatus.IDLE;
     DocumentStore books;
+    DocumentImports documentImports;
+    LibraryThumbnails libraryThumbnails;
     SearchIndex searchIndex;
     SearchIndexer searchIndexer;
 
     @Override public void onCreate() {
         super.onCreate();
         books = new DocumentStore(this);
+        documentImports = new DocumentImports(this);
+        libraryThumbnails = new LibraryThumbnails(this, books);
         searchIndex = new SearchIndex(this);
         searchIndexer = new SearchIndexer(books, searchIndex);
     }
@@ -60,6 +65,7 @@ public final class ReaderApp extends Application {
 
     void notifyBook(DocumentStore.Book book) {
         main.post(() -> {
+            if (!books.contains(book.id())) return;
             for (Listener listener : listeners) listener.bookChanged(book);
         });
     }
@@ -82,6 +88,28 @@ public final class ReaderApp extends Application {
             DocumentJobService.enqueue(this, DocumentJobService.OCR, book.id(), false);
         }
         notifyBook(book);
+    }
+
+    void renameBook(String id, String title) throws IOException {
+        DocumentStore.Book book = books.rename(id, title);
+        queueSearchIndex(book);
+        notifyBook(book);
+    }
+
+    void removeBook(String id) throws IOException {
+        books.remove(id);
+        libraryThumbnails.remove(id);
+        try {
+            searchIndexer.removeBook(id);
+        } catch (RuntimeException error) {
+            Log.w("BeryfReader", "Could not remove the search index for a deleted document", error);
+            DocumentJobService.enqueue(this, DocumentJobService.SEARCH, id, false);
+        }
+        main.post(() -> {
+            for (Listener listener : listeners) listener.bookRemoved(id);
+            getSharedPreferences("reader", MODE_PRIVATE).edit()
+                    .remove(id + ".section").remove(id + ".epubPage").remove(id + ".offset").apply();
+        });
     }
 
     void scheduleExistingDocuments() {
@@ -111,7 +139,7 @@ public final class ReaderApp extends Application {
     }
 
     void recognizeBook(DocumentStore.Book book, boolean retry) {
-        if (book.format() != DocumentStore.Format.PDF) return;
+        if (book.format() != DocumentStore.Format.PDF || !books.contains(book.id())) return;
         File marker = books.indexError(book);
         if (marker.exists() && !retry) return;
         boolean indexAvailable = refreshRecognizedText(book, -1);
@@ -122,11 +150,12 @@ public final class ReaderApp extends Application {
             try (OcrEngine engine = new OcrEngine(this); PdfRenderer renderer = PdfPages.open(books.original(book))) {
                 for (int page = completedPages(book); page < book.sections(); page++) {
                     checkCancelled();
+                    if (!books.contains(book.id())) return;
                     Bitmap image = PdfPages.render(renderer, page, 2200);
                     try {
                         var lines = engine.read(image);
                         checkCancelled();
-                        PdfPages.save(books.pdfIndex(book, page), image, lines);
+                        if (!books.savePdfPage(book, page, image, lines)) return;
                     } finally {
                         image.recycle();
                     }
@@ -138,15 +167,18 @@ public final class ReaderApp extends Application {
             throw cancelled;
         } catch (Exception | OutOfMemoryError error) {
             checkCancelled();
+            if (!books.contains(book.id())) return;
             Log.e("BeryfReader", "Could not index PDF pages", error);
             try {
-                DocumentStore.writeAtomic(marker, "failed");
+                books.markOcrFailed(book);
             } catch (IOException writeError) {
                 Log.e("BeryfReader", "Could not persist OCR status", writeError);
             }
         } finally {
-            if (!indexAvailable && !Thread.currentThread().isInterrupted()) queueSearchIndex(book);
-            notifyBook(book);
+            if (books.contains(book.id())) {
+                if (!indexAvailable && !Thread.currentThread().isInterrupted()) queueSearchIndex(book);
+                notifyBook(book);
+            }
         }
     }
 
